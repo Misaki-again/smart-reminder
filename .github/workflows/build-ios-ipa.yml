@@ -4,15 +4,16 @@ on:
   workflow_dispatch:
     inputs:
       create_release:
-        description: '同时发布到 GitHub Releases 方便下载 .ipa (true/false)'
+        description: '同时公开发布未签名 IPA 到 GitHub Releases'
+        type: boolean
         required: false
-        default: 'false'
+        default: false
   push:
     tags:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-ios-ipa:
@@ -22,10 +23,12 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24'
           cache: 'npm'
@@ -33,15 +36,16 @@ jobs:
       - name: Install JavaScript dependencies
         run: npm ci
 
-      - name: Run TypeScript typecheck & unit tests
+      - name: Lint, typecheck and test
         run: |
+          npm run lint
           npm run typecheck
           npm test
 
       - name: Prebuild native iOS project with Expo
         env:
           EXPO_NO_GIT_STATUS: '1'
-        run: npx expo prebuild --platform ios --clean --non-interactive
+        run: npx expo prebuild --platform ios --clean --no-install
 
       - name: Pin Node binary path for Xcode Release bundle step
         run: echo "export NODE_BINARY=$(command -v node)" > ios/.xcode.env.local
@@ -87,26 +91,40 @@ jobs:
           ls -lh build/SmartReminder-unsigned.ipa
 
       - name: Upload SmartReminder-unsigned.ipa artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: SmartReminder-unsigned-ipa
           path: build/SmartReminder-unsigned.ipa
+          if-no-files-found: error
           retention-days: 30
 
-      - name: Publish GitHub Release (on v* tags or manual release toggle)
-        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.create_release == 'true'
-        uses: softprops/action-gh-release@v2
+  publish:
+    name: Publish requested GitHub Release
+    needs: build-ios-ipa
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.create_release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download the unsigned IPA from this run
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: SmartReminder-unsigned-ipa
+          path: build
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.0-build.{0}', github.run_number) }}
-          name: Smart Reminder iOS (.ipa)
+          target_commitish: ${{ github.sha }}
+          name: Smart Reminder iOS (unsigned .ipa)
+          fail_on_unmatched_files: true
           body: |
-            ## Smart Reminder 独立 iOS 安装包 (`SmartReminder-unsigned.ipa`)
+            ## Smart Reminder iOS 未签名构建
 
-            由 GitHub Actions 云端 macOS 自动编译生成，内置完整离线 JS Bundle 与原生 iOS 能力（无需 Expo Go）。
+            下载 `SmartReminder-unsigned.ipa` 后，需要使用合法有效的签名和描述文件才能安装到 iPhone。
+            构建已包含应用代码，安装后无需 Expo Go。签名有效期和设备限制取决于所用的分发方式。
 
-            ### 如何装到自己的 iPhone（零费用方案）
-            1. 下载下方附件 **`SmartReminder-unsigned.ipa`** 到电脑。
-            2. 在 Windows / Mac 安装免费的 [Sideloadly](https://sideloadly.io/) 或 [AltStore](https://altstore.io/)。
-            3. 数据线连接 iPhone，拖入 `.ipa` 文件并用自己的普通 Apple ID 完成签名安装。
-            4. 首次打开前在 iPhone **「设置 → 通用 → VPN与设备管理」** 中点击信任开发者证书即可使用！
+            [查看安装与真机测试指南](${{ github.server_url }}/${{ github.repository }}/blob/${{ github.sha }}/APP_STORE_GUIDE.md)
           files: build/SmartReminder-unsigned.ipa

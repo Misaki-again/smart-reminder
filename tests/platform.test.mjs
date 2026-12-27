@@ -73,7 +73,7 @@ const { calls } = await import('expo-notifications');
 const { copyToClipboard, syncToSystemReminderOrCalendar, scheduleReminderNotification, getNotificationRepairs,
   listenForReminderResponses, configureNotificationsOnce } = await import('@/services/nativeBridge');
 const { loadStoredReminders, loadStoredRules, saveProviderApiKeyStorage,
-  loadProviderApiKey, saveRecognitionSettings, saveLastHandledClipboard } = await import('@/services/storage');
+  loadProviderApiKey, saveRecognitionSettings, loadStoredTiming } = await import('@/services/storage');
 hooks.deregister();
 
 test('iOS uses writable reminder calendar and falls back to an event if unavailable', async () => {
@@ -132,7 +132,8 @@ test('native keychain errors propagate, web keys and OTPs stay out of persistent
   data.set('sr_apikey_qwen', 'legacy');
   assert.equal(await loadProviderApiKey('qwen', 'https://example.test'), '');
   await saveProviderApiKeyStorage('qwen', 'new', 'https://example.test');
-  await saveLastHandledClipboard('您的验证码为 123456');
+  data.set('sr_last_clip_v1', '上个版本忽略的文字');
+  assert.equal((await loadStoredTiming()).autoDetectClipboard, false);
   assert.equal(data.size, 0);
 });
 

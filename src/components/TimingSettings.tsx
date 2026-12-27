@@ -62,7 +62,7 @@ export function TimingSettings() {
           <Switch accessibilityLabel="回到应用时检查剪贴板" value={timing.autoDetectClipboard}
             onValueChange={autoDetectClipboard => updateTiming({ autoDetectClipboard })} />
         </View>
-        <Text style={note}>打开后会读取复制的文字，在首页显示候选消息。点“分析剪贴板内容”后才会提交。</Text>
+        <Text style={note}>在首页预览刚复制的文字，点“分析剪贴板内容”后才会提交。忽略的文字只在本次使用期间保留。</Text>
       </View>
     </>
   );

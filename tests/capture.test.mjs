@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import { DEFAULT_AI_CONFIG, switchProvider } from '@/constants/providers';
 import { analyzeSmartMessage, testAIConnection } from '@/services/aiAnalyzer';
-import { existingMessages, prepareBatch, shortcutInput, validateCapture } from '@/services/captureReview';
+import { clipboardSuggestion, existingMessages, prepareBatch, shortcutInput, validateCapture } from '@/services/captureReview';
 import { addDays } from '@/services/localCalendar';
 import { analyzeWithLocalEngine, splitBatchMessages } from '@/services/localNlpEngine';
 import { DEFAULT_TIMING_PREFERENCES as timing } from '@/services/preferenceMemory';
@@ -124,5 +124,14 @@ test('neither a transport error nor a malformed success body is echoed to the us
     const result = await testAIConnection(cloud, 'test');
     assert.equal(result.ok, false);
     assert.ok(!result.message.includes(sensitive));
+  }
+});
+
+test('clipboard suggestions skip ignored messages, saved items, URLs and login codes', () => {
+  assert.equal(clipboardSuggestion(input.text, null, []), input.text);
+  assert.equal(clipboardSuggestion(input.text, input.text, []), null);
+  assert.equal(clipboardSuggestion(input.text, null, [{ rawText: ' ' + input.text }]), null);
+  for (const text of ['https://example.test/', 'SMARTREMINDER://capture?text=x', '短信验证码 123456', '喝水', 'x'.repeat(501)]) {
+    assert.equal(clipboardSuggestion(text, null, []), null);
   }
 });

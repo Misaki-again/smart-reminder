@@ -15,7 +15,7 @@ import { AppPalette, getAppPalette } from '@/constants/palette';
 import { switchProvider, DEFAULT_AI_CONFIG } from '@/constants/providers';
 import { planImport, type Backup, type ImportOptions } from '@/services/backup';
 import {
-  existingMessages, messageKey, prepareBatch, shortcutInput, validateCapture, type ReviewRow,
+  clipboardSuggestion, existingMessages, messageKey, prepareBatch, shortcutInput, validateCapture, type ReviewRow,
 } from '@/services/captureReview';
 import { analyzeSmartMessage } from '@/services/aiAnalyzer';
 import {
@@ -45,13 +45,11 @@ import {
 } from '@/services/reminderEdits';
 import { buildManualReminder, buildReminder, createReminderStore, notificationNote } from '@/services/reminderStore';
 import {
-  loadLastHandledClipboard,
   loadProviderApiKey,
   loadStoredAIConfig,
   loadStoredReminders,
   loadStoredRules,
   loadStoredTiming,
-  saveLastHandledClipboard,
   saveRecognitionSettings,
   saveStoredReminders,
   saveStoredRules,
@@ -122,8 +120,7 @@ interface AppContextValue {
 
   applyRecognitionSettings: (config: AIConfig, key: string) => Promise<boolean>;
   updateTiming: (patch: Partial<TimingPreferences>) => Promise<void>;
-  checkClipboardForMessage: () => Promise<void>;
-  dismissClipboardCandidate: () => Promise<void>;
+  dismissClipboardCandidate: () => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -262,37 +259,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const activeApiKey = apiKeys[aiConfig.providerId] || '';
 
-  const checkClipboardForMessage = useCallback(async () => {
-    if (!timing.autoDetectClipboard) return;
-    const text = await readClipboardText();
-    if (!text || isLoginOtp(text) || text.length < 6 || text.length > 500) return;
-    if (/^https?:\/\/\S+$/.test(text) || /^smartremind(er)?:\/\//.test(text)) return;
-
-    const lastHandled = await loadLastHandledClipboard();
-    if (text === lastHandled) return;
-
-    const alreadyExists = reminders.some((r) => r.rawText.trim() === text);
-    if (alreadyExists) return;
-
-    setClipboardCandidate(text);
-  }, [reminders, timing.autoDetectClipboard]);
-
-  const dismissClipboardCandidate = useCallback(async () => {
-    if (clipboardCandidate) {
-      await saveLastHandledClipboard(clipboardCandidate);
-    }
+  const lastClipboard = useRef<string | null>(null);
+  const dismissClipboardCandidate = useCallback(() => {
+    lastClipboard.current = clipboardCandidate;
     setClipboardCandidate(null);
   }, [clipboardCandidate]);
 
   useEffect(() => {
-    if (!ready) return;
-    const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') {
-        checkClipboardForMessage();
-      }
+    if (!ready || !timing.autoDetectClipboard) return;
+    let generation = 0;
+    const sub = AppState.addEventListener('change', async state => {
+      const request = ++generation;
+      if (state !== 'active') return;
+      const text = await readClipboardText();
+      if (request !== generation || !timingRef.current.autoDetectClipboard) return;
+      setClipboardCandidate(clipboardSuggestion(text, lastClipboard.current, store.snapshot()));
     });
-    return () => sub.remove();
-  }, [ready, checkClipboardForMessage]);
+    return () => { generation++; sub.remove(); };
+  }, [ready, store, timing.autoDetectClipboard]);
 
   const saveCaptured = useCallback(async (items: ReminderItem[], offerUndo: boolean) => {
     if (!items.length) return [];
@@ -339,8 +323,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const result = await analyzeSmartMessage(input, aiConfig, activeApiKey, rules, timing);
       const [created] = await saveCaptured([buildReminder(input, result)], false);
       if (clipboardCandidate && input.text.trim() === clipboardCandidate) {
-        await saveLastHandledClipboard(clipboardCandidate);
-        setClipboardCandidate(null);
+        if (timingRef.current.autoDetectClipboard) lastClipboard.current = clipboardCandidate;
+        setClipboardCandidate(current => current === clipboardCandidate ? null : current);
       }
       return created;
     } finally {
@@ -668,7 +652,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const next = { ...timingRef.current, ...patch };
     timingRef.current = next;
     setTiming(next);
-    if (patch.autoDetectClipboard === false) setClipboardCandidate(null);
+    if (patch.autoDetectClipboard === false) {
+      lastClipboard.current = null;
+      setClipboardCandidate(null);
+    }
     const write = timingWrites.current.then(() => saveStoredTiming(next));
     timingWrites.current = write.catch(() => showToast('时间偏好未能保存'));
     return write.then(() => true, () => false);
@@ -737,7 +724,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       repairNotifications,
       applyRecognitionSettings,
       updateTiming,
-      checkClipboardForMessage,
       dismissClipboardCandidate,
     }),
     [
@@ -777,7 +763,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       repairNotifications,
       applyRecognitionSettings,
       updateTiming,
-      checkClipboardForMessage,
       dismissClipboardCandidate,
     ]
   );

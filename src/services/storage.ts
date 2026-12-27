@@ -83,7 +83,9 @@ async function loadSettings<T extends object>(key: string, defaults: T): Promise
   return { ...defaults, ...settings };
 }
 
-export function loadStoredTiming(): Promise<TimingPreferences> {
+export async function loadStoredTiming(): Promise<TimingPreferences> {
+  // Older versions kept dismissed clipboard text in plain storage even after opting out.
+  await AsyncStorage.removeItem(KEYS.LAST_CLIPBOARD).catch(() => {});
   return loadSettings(KEYS.TIMING, DEFAULT_TIMING_PREFERENCES);
 }
 
@@ -146,20 +148,4 @@ export async function saveRecognitionSettings(next: AIConfig, key: string, previ
     await saveProviderApiKeyStorage(providerId, previousKey, previous.baseUrl);
     throw error;
   }
-}
-
-export async function loadLastHandledClipboard(): Promise<string> {
-  try {
-    const value = (await AsyncStorage.getItem(KEYS.LAST_CLIPBOARD)) || '';
-    if (!isLoginOtp(value)) return value;
-    await AsyncStorage.removeItem(KEYS.LAST_CLIPBOARD);
-  } catch {}
-  return '';
-}
-
-export async function saveLastHandledClipboard(text: string): Promise<void> {
-  if (isLoginOtp(text)) return;
-  try {
-    await AsyncStorage.setItem(KEYS.LAST_CLIPBOARD, text);
-  } catch {}
 }

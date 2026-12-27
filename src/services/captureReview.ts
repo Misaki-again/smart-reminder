@@ -26,6 +26,13 @@ export function existingMessages(items: readonly ReminderItem[], now = new Date(
   return keys;
 }
 
+export function clipboardSuggestion(text: string, handled: string | null, current: readonly ReminderItem[]) {
+  if (text === handled || text.length < 6 || text.length > 500 || isLoginOtp(text)) return null;
+  if (/^https?:\/\/\S+$/i.test(text) || /^smartremind(er)?:\/\//i.test(text)) return null;
+  if (current.some(item => item.rawText.trim() === text)) return null;
+  return text;
+}
+
 export function shortcutInput(url: string | null): AnalysisInput | null {
   if (!url || !/^smartreminder:\/\/\/?capture\/?\?/i.test(url)) return null;
   try {

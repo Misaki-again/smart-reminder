@@ -88,6 +88,8 @@ export interface TimingPreferences {
   autoDetectClipboard: boolean;
   /** Automatically schedule iOS local notification */
   autoSchedulePush: boolean;
+  /** Only show a generic label in new local notifications. */
+  hideNotificationDetails: boolean;
   /** Light / Dark / System appearance */
   themePreference: ThemePreference;
 }

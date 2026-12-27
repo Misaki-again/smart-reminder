@@ -19,6 +19,7 @@ export const DEFAULT_TIMING_PREFERENCES: TimingPreferences = {
   quietEndHour: 8,
   autoDetectClipboard: false,
   autoSchedulePush: true,
+  hideNotificationDetails: false,
   themePreference: 'system',
 };
 

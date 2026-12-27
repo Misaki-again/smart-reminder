@@ -22,6 +22,7 @@ import {
   cancelReminderNotification,
   configureNotificationsOnce,
   exportJsonBackup,
+  getNotificationRepairs,
   readClipboardText,
   scheduleReminderNotification,
   syncToSystemReminderOrCalendar,
@@ -115,6 +116,7 @@ interface AppContextValue {
   syncReminderToSystem: (id: string) => Promise<void>;
   clearFilteredNoise: () => Promise<void>;
   backupDataNow: () => Promise<void>;
+  repairNotifications: () => Promise<void>;
 
   selectAIProvider: (providerId: AIProviderId) => Promise<void>;
   updateAIConfig: (patch: Partial<AIConfig>) => Promise<void>;
@@ -301,7 +303,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (ruleId) hits.set(ruleId, (hits.get(ruleId) ?? 0) + 1);
       }
       if (!items.length) return [];
-      const { saved } = await store.commit(items.map(after => ({ after })), timing.autoSchedulePush);
+      const { saved } = await store.commit(items.map(after => ({ after })), timing.autoSchedulePush, timing.hideNotificationDetails);
       if (hits.size) {
         changeRules(current => current.map(rule => hits.has(rule.id)
           ? { ...rule, hitCount: rule.hitCount + hits.get(rule.id)! } : rule));
@@ -383,7 +385,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   ) => {
     const commit = async (edits: typeof changes) => {
       try {
-        return await store.commit(edits, timing.autoSchedulePush);
+        return await store.commit(edits, timing.autoSchedulePush, timing.hideNotificationDetails);
       } catch {
         showToast('无法保存，请检查本地存储或刷新后重试');
         return null;
@@ -402,7 +404,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     showToast(message + notificationNote(result.saved), options.undoable ? { action: undo } : undefined);
     await triggerHaptic('light');
     return true;
-  }, [showToast, store, timing.autoSchedulePush]);
+  }, [showToast, store, timing.autoSchedulePush, timing.hideNotificationDetails]);
+
+  const repairNotifications = useCallback(async () => {
+    if (!timing.autoSchedulePush) {
+      showToast('请先打开自动安排通知');
+      return;
+    }
+    try {
+      const changes = await getNotificationRepairs(reminders, timing.hideNotificationDetails);
+      if (!changes.length) {
+        showToast('已检查，没有需要补排的通知');
+        return;
+      }
+      const { saved } = await store.commit(changes, true, timing.hideNotificationDetails);
+      showToast('已更新 ' + saved.length + ' 条通知');
+    } catch (e) {
+      showToast(e instanceof Error && /系统|通知/.test(e.message) ? e.message : '检查失败，请重试');
+    }
+  }, [reminders, showToast, store, timing.autoSchedulePush, timing.hideNotificationDetails]);
 
   const teachPreferenceFromItem = useCallback(
     async (itemId: string, action: MemoryRuleAction) => {
@@ -695,6 +715,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       syncReminderToSystem,
       clearFilteredNoise,
       backupDataNow,
+      repairNotifications,
       selectAIProvider,
       updateAIConfig,
       saveApiKey,
@@ -735,6 +756,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       syncReminderToSystem,
       clearFilteredNoise,
       backupDataNow,
+      repairNotifications,
       selectAIProvider,
       updateAIConfig,
       saveApiKey,

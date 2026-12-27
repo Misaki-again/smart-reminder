@@ -13,7 +13,26 @@ const stubs = new Map(Object.entries({
     export const requestCalendarPermissions = async () => ({ status: 'granted' });
   `,
   'expo-clipboard': '',
-  'expo-notifications': '',
+  'expo-notifications': `
+    export const DEFAULT_ACTION_IDENTIFIER = 'open';
+    export const SchedulableTriggerInputTypes = { DATE: 'date' };
+    export const calls = { requests: [], categories: [], permission: 'granted', cleared: 0 };
+    export const getPermissionsAsync = async () => ({ status: calls.permission });
+    export const requestPermissionsAsync = getPermissionsAsync;
+    export const setNotificationHandler = () => {};
+    export const setNotificationCategoryAsync = async (...args) => calls.categories.push(args);
+    export const scheduleNotificationAsync = async value => {
+      calls.requests.push({ ...value, identifier: 'request-id' });
+      return 'request-id';
+    };
+    export const getAllScheduledNotificationsAsync = async () => calls.requests;
+    export const addNotificationResponseReceivedListener = callback => {
+      calls.listener = callback;
+      return { remove: () => { calls.listener = null; } };
+    };
+    export const getLastNotificationResponse = () => calls.last;
+    export const clearLastNotificationResponse = () => { calls.last = null; calls.cleared++; };
+  `,
   'expo-haptics': '',
   'expo-secure-store': `
     export async function setItemAsync() { throw Error('locked'); }
@@ -36,7 +55,9 @@ const hooks = registerHooks({
 const { Platform } = await import('react-native');
 const { calendars } = await import('expo-calendar');
 const { data, default: storage } = await import('@react-native-async-storage/async-storage');
-const { syncToSystemReminderOrCalendar } = await import('@/services/nativeBridge');
+const { calls } = await import('expo-notifications');
+const { syncToSystemReminderOrCalendar, scheduleReminderNotification, getNotificationRepairs,
+  listenForReminderResponses, configureNotificationsOnce } = await import('@/services/nativeBridge');
 const { loadStoredReminders, loadStoredRules, saveProviderApiKeyStorage,
   loadProviderApiKey, saveLastHandledClipboard } = await import('@/services/storage');
 hooks.deregister();
@@ -91,4 +112,46 @@ test('native keychain errors propagate, web keys and OTPs stay out of persistent
   await saveProviderApiKeyStorage('qwen', 'new');
   await saveLastHandledClipboard('您的验证码为 123456');
   assert.equal(data.size, 0);
+});
+
+test('iOS registers both authenticated actions, reads cold taps once and respects disabled permission', async () => {
+  Platform.OS = 'ios';
+  const item = { id: 'rem-ios', status: 'pending', title: '提醒', rawText: '敏感的消息',
+    remindAt: new Date(Date.now() + 3600000).toISOString() };
+  configureNotificationsOnce();
+  configureNotificationsOnce();
+  calls.permission = 'denied';
+  assert.equal(await scheduleReminderNotification(item, true), undefined);
+  assert.equal(calls.requests.length, 0);
+  await assert.rejects(getNotificationRepairs([item], true), /允许通知/);
+  calls.permission = 'granted';
+  const notificationId = await scheduleReminderNotification(item, true);
+  assert.equal(notificationId, 'request-id');
+  assert.equal(calls.categories.length, 1);
+  const [category, actions] = calls.categories[0];
+  assert.equal(actions.length, 2);
+  assert.ok(actions.every(a => a.options.opensAppToForeground && a.options.isAuthenticationRequired));
+  const request = calls.requests[0];
+  assert.equal(request.content.categoryIdentifier, category);
+  assert.equal(request.trigger.date.toISOString(), item.remindAt);
+  assert.doesNotMatch(JSON.stringify(request.content), /敏感的消息/);
+  assert.deepEqual(await getNotificationRepairs([{ ...item, notificationId }], true), []);
+
+  const response = { notification: { request }, actionIdentifier: 'open' };
+  calls.last = response;
+  const received = [];
+  const stop = listenForReminderResponses(r => received.push(r.actionIdentifier));
+  calls.listener(response);
+  assert.deepEqual(received, ['open']);
+  assert.equal(calls.cleared, 1);
+  calls.last = { ...response, actionIdentifier: actions[1].identifier };
+  calls.listener(calls.last);
+  assert.deepEqual(received, ['open', actions[1].identifier]);
+  assert.equal(calls.cleared, 2);
+  stop();
+  assert.equal(calls.listener, null);
+  Platform.OS = 'web';
+  assert.equal(listenForReminderResponses(() => assert.fail()), undefined);
+  assert.equal(await scheduleReminderNotification(item), undefined);
+  assert.equal(calls.requests.length, 1);
 });

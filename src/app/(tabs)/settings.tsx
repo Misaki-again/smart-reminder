@@ -13,10 +13,11 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { NotificationSettings } from '@/components/NotificationSettings';
 import { AI_PROVIDER_PRESETS } from '@/constants/providers';
 import { useSmartRemind } from '@/context/AppContext';
 import { testAIConnection } from '@/services/aiAnalyzer';
-import { copyToClipboard, sendTestNotification } from '@/services/nativeBridge';
+import { copyToClipboard } from '@/services/nativeBridge';
 import type { AIProviderId, ThemePreference } from '@/types/models';
 
 const PROVIDER_ORDER: AIProviderId[] = [
@@ -31,7 +32,7 @@ const PROVIDER_ORDER: AIProviderId[] = [
 const THEME_OPTIONS: { key: ThemePreference; label: string }[] = [
   { key: 'system', label: '跟随系统' },
   { key: 'light', label: '浅色模式' },
-  { key: 'dark', label: '深色护眼' },
+  { key: 'dark', label: '深色模式' },
 ];
 
 const SHORTCUT_DEEP_LINK = 'smartreminder://capture?source=快捷指令&text=';
@@ -60,6 +61,7 @@ export default function SettingsScreen() {
 
   useEffect(() => {
     setKeyDraft(activeApiKey);
+    setShowKey(false);
     setTestResult(null);
   }, [activeApiKey, aiConfig.providerId]);
 
@@ -84,11 +86,6 @@ export default function SettingsScreen() {
     }
   };
 
-  const handleTestPush = async () => {
-    const res = await sendTestNotification();
-    showToast(res.message);
-  };
-
   const handleCopyDeepLink = async () => {
     await copyToClipboard(SHORTCUT_DEEP_LINK);
     showToast('已复制 Smart Reminder 快捷指令地址');
@@ -102,20 +99,20 @@ export default function SettingsScreen() {
         showsVerticalScrollIndicator={false}>
         <View style={styles.container}>
           <Text style={[styles.subtitle, { color: palette.textMuted }]}>
-            可视化大模型配置 · 外观隐私 · 快捷指令 · 上架工程
+            Smart Reminder
           </Text>
           <Text style={[styles.headerTitle, { color: palette.text }]}>
-            AI 与上架
+            设置
           </Text>
 
-          {/* 0. Appearance & Data Sovereignty */}
+          <View style={{ marginBottom: 14 }}><NotificationSettings /></View>
           <View
             style={[
               styles.card,
               { backgroundColor: palette.surface, borderColor: palette.border },
             ]}>
             <Text style={[styles.sectionTitle, { color: palette.text }]}>
-              外观主题与本机数据主权
+              外观与数据
             </Text>
             <View
               style={[
@@ -162,7 +159,7 @@ export default function SettingsScreen() {
                 color={palette.text}
               />
               <Text style={[styles.backupBtnText, { color: palette.text }]}>
-                导出全部提醒与偏好记忆备份 (JSON)
+                导出提醒与偏好 (JSON)
               </Text>
             </Pressable>
           </View>
@@ -174,7 +171,7 @@ export default function SettingsScreen() {
               { backgroundColor: palette.surface, borderColor: palette.border },
             ]}>
             <Text style={[styles.sectionTitle, { color: palette.text }]}>
-              1. 选择识别大脑（隐私离线 / 云端大模型随时切换）
+              识别服务
             </Text>
             <Text style={[styles.sectionSub, { color: palette.textMuted }]}>
               本地模式离线运行。启用云端后，消息原文、快捷指令输入、截图和偏好规则会发送给所选服务商。识别出的文字验证码会在本机拦截，请勿上传含验证码的截图。
@@ -459,10 +456,10 @@ export default function SettingsScreen() {
               { backgroundColor: palette.surface, borderColor: palette.border },
             ]}>
             <Text style={[styles.sectionTitle, { color: palette.text }]}>
-              2. iPhone 快捷指令自动化与锁屏联动
+              iPhone 快捷指令
             </Text>
             <Text style={[styles.sectionSub, { color: palette.textMuted }]}>
-              已注册原生协议 smartreminder://，配合 iPhone 快捷指令即可实现“短信全自动识别”和“敲两下背面免费 OCR 截屏识别”：
+              安装独立 App 后，可以用系统快捷指令把短信或识别出的文字交给智能捕获。
             </Text>
 
             <View
@@ -485,10 +482,10 @@ export default function SettingsScreen() {
                 { backgroundColor: palette.surfaceSoft },
               ]}>
               <Text style={[styles.stepBadge, { color: palette.text }]}>
-                玩法 A · 收到短信全自动分析
+                从短信导入
               </Text>
               <Text style={[styles.stepText, { color: palette.textSecondary }]}>
-                iPhone「快捷指令 → 自动化 → 信息 → 立即运行」→ 添加「URL 编码（快捷指令输入）」→「打开 URL」拼接到上方地址，收到快递/账单/高铁短信自动设好提醒。
+                在「快捷指令」中创建指定发件人的信息自动化。将输入文字进行 URL 编码，拼接到上方地址末尾，再添加「打开 URL」操作。
               </Text>
             </View>
 
@@ -498,78 +495,13 @@ export default function SettingsScreen() {
                 { backgroundColor: palette.surfaceSoft },
               ]}>
               <Text style={[styles.stepBadge, { color: palette.text }]}>
-                玩法 B · 敲两下手机背面免费 OCR 识图（无需付费 API！）
+                从截图导入
               </Text>
               <Text style={[styles.stepText, { color: palette.textSecondary }]}>
-                新建快捷指令依次添加：①拍摄截屏 → ②从图像提取文本（苹果免费离线OCR）→ ③URL 编码 → ④打开上方 URL；然后在「设置 → 辅助功能 → 触控 → 轻点背面」绑定该指令即可！
+                依次添加「拍摄截屏」「从图像提取文本」「URL 编码」和「打开 URL」。把编码后的文字加到上方地址末尾。可在系统辅助功能中将快捷指令绑定到「轻点背面」。
               </Text>
             </View>
 
-            <Pressable
-              onPress={handleTestPush}
-              style={[
-                styles.pushTestBtn,
-                { backgroundColor: palette.pillActiveBg },
-              ]}>
-              <Ionicons
-                name="notifications-outline"
-                size={17}
-                color={palette.pillActiveText}
-              />
-              <Text
-                style={[
-                  styles.pushTestText,
-                  { color: palette.pillActiveText },
-                ]}>
-                发送一条测试锁屏推送通知
-              </Text>
-            </Pressable>
-          </View>
-
-          {/* 3. Real iPhone Preview & App Store Submission Roadmap */}
-          <View
-            style={[
-              styles.card,
-              { backgroundColor: palette.surface, borderColor: palette.border },
-            ]}>
-            <Text style={[styles.sectionTitle, { color: palette.text }]}>
-              3. App Store 标准工程与云端打包
-            </Text>
-            <Text style={[styles.sectionSub, { color: palette.textMuted }]}>
-              Bundle ID: com.smartreminder.app · 已内置中文隐私权限声明、加密合规豁免与 EAS 云端构建配置：
-            </Text>
-
-            <View style={styles.roadmapRow}>
-              <View
-                style={[styles.roadmapNum, { backgroundColor: palette.accent }]}>
-                <Text style={styles.roadmapNumText}>1</Text>
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.roadmapTitle, { color: palette.text }]}>
-                  今天就在你的 iPhone 真机运行
-                </Text>
-                <Text
-                  style={[styles.roadmapDesc, { color: palette.textSecondary }]}>
-                  iPhone App Store 下载免费官方「Expo Go」→ 双击项目里的「iPhone真机扫码启动.bat」→ 相机扫码即可真机体验。
-                </Text>
-              </View>
-            </View>
-
-            <View style={styles.roadmapRow}>
-              <View
-                style={[styles.roadmapNum, { backgroundColor: palette.accent }]}>
-                <Text style={styles.roadmapNumText}>2</Text>
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.roadmapTitle, { color: palette.text }]}>
-                  无需 Mac · Windows 云端构建 .ipa 上架
-                </Text>
-                <Text
-                  style={[styles.roadmapDesc, { color: palette.textSecondary }]}>
-                  终端执行 npx eas-cli build -p ios --profile production 即可由云端 Mac 自动签名编译并直传 TestFlight / App Store Connect。
-                </Text>
-              </View>
-            </View>
           </View>
         </View>
       </ScrollView>
@@ -586,10 +518,10 @@ const styles = StyleSheet.create({
   },
   container: {
     width: '100%',
-    maxWidth: 640,
+    maxWidth: 740,
     alignSelf: 'center',
     paddingHorizontal: 16,
-    paddingTop: 10,
+    paddingTop: 17,
   },
   subtitle: {
     fontSize: 12.5,
@@ -812,46 +744,6 @@ const styles = StyleSheet.create({
   },
   stepText: {
     fontSize: 12,
-    lineHeight: 18,
-  },
-  pushTestBtn: {
-    marginTop: 6,
-    borderRadius: 13,
-    paddingVertical: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 7,
-  },
-  pushTestText: {
-    fontSize: 13.5,
-    fontWeight: '700',
-  },
-  roadmapRow: {
-    flexDirection: 'row',
-    gap: 11,
-    marginBottom: 12,
-  },
-  roadmapNum: {
-    width: 24,
-    height: 24,
-    borderRadius: 999,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 2,
-  },
-  roadmapNumText: {
-    color: '#FFFFFF',
-    fontSize: 12.5,
-    fontWeight: '800',
-  },
-  roadmapTitle: {
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  roadmapDesc: {
-    marginTop: 3,
-    fontSize: 12.5,
     lineHeight: 18,
   },
 });

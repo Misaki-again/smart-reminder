@@ -51,7 +51,7 @@ export function notificationNote(items: ReminderItem[]): string {
 interface ReminderIO {
   save: (items: ReminderItem[]) => Promise<void>;
   publish: (items: ReminderItem[]) => void;
-  schedule: (item: ReminderItem) => Promise<string | undefined>;
+  schedule: (item: ReminderItem, hideDetails: boolean) => Promise<string | undefined>;
   cancel: (id: string) => Promise<void>;
 }
 
@@ -59,6 +59,7 @@ interface Change {
   before?: ReminderItem;
   after?: ReminderItem;
   keepNotification?: boolean;
+  requireNotification?: boolean;
 }
 
 /** Serialize writes so slow analyses and undo never overwrite unrelated reminders. */
@@ -66,7 +67,7 @@ export function createReminderStore(io: ReminderIO) {
   let current: ReminderItem[] = [];
   let tail = Promise.resolve();
 
-  async function apply(changes: Change[], autoSchedule: boolean) {
+  async function apply(changes: Change[], autoSchedule: boolean, hideDetails: boolean) {
     const byId = new Map(current.map(item => [item.id, item]));
     const added: ReminderItem[] = [];
     const scheduled: string[] = [];
@@ -75,7 +76,7 @@ export function createReminderStore(io: ReminderIO) {
     const saved: ReminderItem[] = [];
 
     try {
-      for (const { before, after, keepNotification } of changes) {
+      for (const { before, after, keepNotification, requireNotification } of changes) {
         const id = before?.id ?? after?.id;
         if (!id || byId.get(id) !== before) {
           throw new Error('该条提醒已发生变化，请重新操作');
@@ -87,7 +88,8 @@ export function createReminderStore(io: ReminderIO) {
           if (!keepNotification) {
             replacement.notificationId = undefined;
             if (after.status === 'pending' && autoSchedule) {
-              replacement.notificationId = await io.schedule(replacement);
+              replacement.notificationId = await io.schedule(replacement, hideDetails);
+              if (requireNotification && !replacement.notificationId) throw new Error('系统暂时无法安排通知，请稍后再试');
               if (replacement.notificationId) scheduled.push(replacement.notificationId);
             }
           }
@@ -117,8 +119,8 @@ export function createReminderStore(io: ReminderIO) {
       current = items;
       io.publish(current);
     },
-    commit(changes: Change[], autoSchedule: boolean) {
-      const work = tail.then(() => apply(changes, autoSchedule));
+    commit(changes: Change[], autoSchedule: boolean, hideDetails = false) {
+      const work = tail.then(() => apply(changes, autoSchedule, hideDetails));
       tail = work.then(() => {}, () => {});
       return work;
     },

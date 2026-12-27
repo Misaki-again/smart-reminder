@@ -13,6 +13,7 @@ import { useSmartRemind } from '@/context/AppContext';
 import { dayKey, fromLocalTime, minutesFrom, toLocalTime, type LocalTime } from '@/services/localCalendar';
 import { formatFriendlyDateTime, getMonthlyDay } from '@/services/localNlpEngine';
 import { copyToClipboard, sendTestNotification } from '@/services/nativeBridge';
+import { notificationContent } from '@/services/notificationPlan';
 import { restoredTitle, suggestReminder, validateDraft, type ReminderDraft } from '@/services/reminderEdits';
 import type { RecurrenceFrequency, ReminderCategory, ReminderItem, ReminderPriority } from '@/types/models';
 
@@ -199,7 +200,8 @@ export function ReminderEditor({ item, day, initialTitle }: { item?: ReminderIte
                 onPress={() => syncReminderToSystem(item.id)} />
               <ActionButton label="发送测试通知" variant="quiet" icon="notifications-outline"
                 onPress={async () => {
-                  const result = await sendTestNotification(item.title, item.rawText);
+                  const content = notificationContent(item, timing.hideNotificationDetails);
+                  const result = await sendTestNotification(content.title, content.body);
                   showToast(result.message);
                 }} />
             </View>

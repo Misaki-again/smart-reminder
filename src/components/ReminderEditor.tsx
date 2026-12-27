@@ -10,7 +10,7 @@ import { ActionButton, IconButton, Options } from '@/components/Controls';
 import { DateTimeField } from '@/components/DateTimeField';
 import { CATEGORIES } from '@/constants/quickEntries';
 import { useSmartRemind } from '@/context/AppContext';
-import { dayKey, fromLocalTime, minutesFrom, toLocalTime, type LocalTime } from '@/services/localCalendar';
+import { fromLocalTime, minutesFrom, toLocalTime, type LocalTime } from '@/services/localCalendar';
 import { formatFriendlyDateTime, getMonthlyDay } from '@/services/localNlpEngine';
 import { copyToClipboard, sendTestNotification } from '@/services/nativeBridge';
 import { notificationContent } from '@/services/notificationPlan';
@@ -24,14 +24,10 @@ const REPEAT = [
 const PRIORITIES = [
   { key: 'normal', label: '普通' }, { key: 'high', label: '重要' }, { key: 'urgent', label: '紧急' },
 ] as const;
-function initialTime(item: ReminderItem | undefined, day: string | undefined, now: Date) {
+function initialTime(item: ReminderItem | undefined, now: Date) {
   if (item) {
     const due = new Date(item.remindAt || '');
     return toLocalTime(Number.isFinite(due.getTime()) ? due : minutesFrom(now, 60));
-  }
-  if (day && day > dayKey(now)) {
-    const proposed = { day, hour: '09', minute: '00' };
-    if (fromLocalTime(proposed)) return proposed;
   }
 }
 
@@ -49,7 +45,7 @@ export function ReminderEditor({ item, day, initialTitle, onClose }: {
   const [rawText, setRawText] = useState(
     item?.engine === 'manual' && item.rawText === item.title ? '' : item?.rawText ?? ''
   );
-  const [manualTime, setManualTime] = useState(() => initialTime(item, day, opened));
+  const [manualTime, setManualTime] = useState(() => initialTime(item, opened));
   const [manualCategory, setManualCategory] = useState<ReminderCategory | undefined>(item?.category === 'noise' ? 'task' : item?.category);
   const [manualRepeat, setManualRepeat] = useState<RecurrenceFrequency | undefined>(
     item ? item.recurrence || 'none' : undefined
@@ -60,7 +56,7 @@ export function ReminderEditor({ item, day, initialTitle, onClose }: {
   const [expanded, setExpanded] = useState(Boolean(item?.keyCode || item?.location));
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
-  const suggestion = useMemo(() => suggestReminder(title, opened, timing), [title, opened, timing]);
+  const suggestion = useMemo(() => suggestReminder(title, opened, timing, day), [title, opened, timing, day]);
   const time: LocalTime = manualTime ?? suggestion.time;
   const category = manualCategory ?? suggestion.category;
   const recurrence = manualRepeat ?? suggestion.recurrence;
@@ -73,7 +69,7 @@ export function ReminderEditor({ item, day, initialTitle, onClose }: {
     title: title.trim(), keyCode: keyCode.trim() || undefined, location: location.trim() || undefined,
     rawText: rawText.trim() || title.trim(), category, recurrence, priority,
     remindAt: (sameTime && item?.remindAt) || due?.toISOString() || '',
-    monthlyDay: !manualTime && recurrence === 'monthly' ? getMonthlyDay(title) : undefined,
+    monthlyDay: recurrence === 'monthly' && time.day === suggestion.time.day ? getMonthlyDay(title) : undefined,
   };
   const restoring = !!item && item.status !== 'pending';
   const dirty = !!item && (!sameTime || draft.title !== item.title || draft.rawText !== item.rawText ||
@@ -138,7 +134,7 @@ export function ReminderEditor({ item, day, initialTitle, onClose }: {
                 </Pressable>
               ) : (
                 <Text style={{ fontSize: 13, color: suggestion.timed ? p.accent : p.textMuted }}>
-                  {suggestion.timed ? '已根据内容填写' : '默认 1 小时后'}
+                  {suggestion.timed ? '已根据内容填写' : suggestion.selected ? '已带入所选日期' : '默认 1 小时后'}
                 </Text>
               ))}
             </View>

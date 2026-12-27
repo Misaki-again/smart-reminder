@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
-import { useMemo, useRef, useState } from 'react';
+import { useFocusEffect, useRouter } from 'expo-router';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { Platform, Pressable, SectionList, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
@@ -25,6 +25,7 @@ export default function HomeScreen() {
   const { reminders, now, palette: p, clipboardCandidate, dismissClipboardCandidate, captureAndAnalyze,
     isAnalyzing, showToast, clearFilteredNoise, timing } = useSmartRemind();
   const list = useRef<SectionList<ReminderItem, AgendaSection>>(null);
+  const creating = useRef<{ previous?: string } | null>(null);
   const [query, setQuery] = useState<AgendaQuery>(DEFAULT_QUERY);
   const [searching, setSearching] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
@@ -46,8 +47,20 @@ export default function HomeScreen() {
     if (searching) reset();
     else setSearching(true);
   };
+  useFocusEffect(useCallback(() => {
+    if (!creating.current) return;
+    const { previous } = creating.current;
+    creating.current = null;
+    const added = reminders[0];
+    // Cancelling preserves the current view. Reset only when the new reminder would be hidden.
+    if (!added || added.id === previous || added.engine !== 'manual' ||
+        sections.some(section => section.data.includes(added))) return;
+    setQuery(DEFAULT_QUERY);
+    setSearching(false);
+    setConfirmClear(false);
+  }, [reminders, sections]));
   const create = () => {
-    if (!pending) setQuery(DEFAULT_QUERY);
+    creating.current = { previous: reminders[0]?.id };
     router.push({ pathname: '/new', params: day ? { day } : {} });
   };
   const selectScope = (next: AgendaScope) => setQuery({ ...query, scope: next, day: undefined });

@@ -1,17 +1,17 @@
-import { dayKey, minutesFrom, toLocalTime, type LocalTime } from '@/services/localCalendar';
+import { dayKey, fromLocalTime, minutesFrom, toLocalTime, type LocalTime } from '@/services/localCalendar';
 import {
   buildSmartTitle, computeNextRecurrenceDate, detectCategory, detectRecurrence, extractKeyCodeAndLocation,
   formatFriendlyDateTime, getMonthlyDay, RECURRENCE_LABELS, resolveChineseSchedule,
 } from '@/services/localNlpEngine';
 import { isLoginOtp } from '@/services/preferenceMemory';
-import { hasTimeCue, invalidTimeHint } from '@/services/timeExpressions';
+import { hasDateOrInterval, hasTimeCue, invalidTimeHint } from '@/services/timeExpressions';
 import type { RecurrenceFrequency, ReminderItem, TimingPreferences } from '@/types/models';
 
 export type ReminderDraft = Pick<ReminderItem, 'title' | 'rawText' | 'category' | 'priority' |
   'keyCode' | 'location'> & { remindAt: string; recurrence: RecurrenceFrequency; monthlyDay?: number };
 
 /** Typing a personal reminder never invokes cloud triage or decides to discard it. */
-export function suggestReminder(text: string, now: Date, timing: TimingPreferences) {
+export function suggestReminder(text: string, now: Date, timing: TimingPreferences, selectedDay?: string) {
   const category = detectCategory(text);
   const { recurrence } = detectRecurrence(text);
   const timed = hasTimeCue(text) || recurrence !== 'none';
@@ -20,8 +20,16 @@ export function suggestReminder(text: string, now: Date, timing: TimingPreferenc
   const due = timed && !error
     ? resolveChineseSchedule(text, 'task', 'normal', { ...timing, quietHoursEnabled: false }, now).remindAt
     : minutesFrom(now, 60);
-  const time: LocalTime = toLocalTime(due);
-  return { category, recurrence, timed, time, error, ...extractKeyCodeAndLocation(text) };
+  let time: LocalTime = toLocalTime(due);
+  // A day chosen on the agenda is a starting point, not a manual override of the clock.
+  const today = dayKey(now);
+  const selected = selectedDay && selectedDay >= today && !hasDateOrInterval(text) && recurrence === 'none'
+    ? fromLocalTime({ day: selectedDay, hour: '09', minute: '00' }) : null;
+  if (selected) {
+    if (timed) time = { ...time, day: dayKey(selected) };
+    else if (selectedDay !== today) time = toLocalTime(selected);
+  }
+  return { category, recurrence, timed, selected: !!selected && selectedDay !== today, time, error, ...extractKeyCodeAndLocation(text) };
 }
 
 export function validateDraft(draft: ReminderDraft, now = new Date(), original?: ReminderItem): string | undefined {

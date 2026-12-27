@@ -15,8 +15,12 @@ function numberValue(raw: string) {
   return -1;
 }
 
+export function hasDateOrInterval(text: string): boolean {
+  return DAY.test(text) || RELATIVE.test(text);
+}
+
 export function hasTimeCue(text: string): boolean {
-  return DAY.test(text) || RELATIVE.test(text) || CLOCK.test(text);
+  return hasDateOrInterval(text) || CLOCK.test(text);
 }
 
 export function relativeTime(text: string, now: Date): { date: Date; calendarDays: boolean } | null {

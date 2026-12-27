@@ -80,6 +80,12 @@ test('empty start, recurring entry, snooze, undo, date filters and precise editi
   await page.getByLabel(/^2026-12-26，/).click();
   await wait('这天还没有安排');
   await click('为这天新建');
+  await label('提醒内容').fill('下午三点买菜');
+  assert.equal(await label('小时').inputValue(), '15');
+  await label('选择日期 2026-12-26').waitFor();
+  await click('取消');
+  await wait('这天还没有安排');
+  await click('为这天新建');
   await label('选择日期 2026-12-26').click();
   await label('下个月').click();
   await label('2027-01-08').click();
@@ -91,6 +97,7 @@ test('empty start, recurring entry, snooze, undo, date filters and precise editi
   await click('重要');
   await click('添加');
   await page.waitForURL(origin + '/');
+  await label('查看 给家里打电话').waitFor();
   await click('重要');
   await label('查看 给家里打电话').click();
   await label('分钟').fill('30');

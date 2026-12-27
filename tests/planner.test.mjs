@@ -153,3 +153,14 @@ test('a weekend snooze on a weekday task can still be renamed without changing t
   const edited = editOccurrence(snoozed, renamed, friday);
   assert.equal(finishOccurrence(edited, new Date(edited.remindAt)).remindAt, iso('2026-12-28T17:00'));
 });
+
+test('a chosen agenda day accepts an inferred clock while explicit dates and offsets still win', () => {
+  const start = new Date(2026, 11, 25, 18);
+  const suggested = (text, day = '2026-12-27') => fromLocalTime(suggestReminder(text, start, timing, day).time);
+  assert.deepEqual(suggested('买菜'), new Date(2026, 11, 27, 9));
+  assert.deepEqual(suggested('下午三点买菜'), new Date(2026, 11, 27, 15));
+  assert.deepEqual(suggested('明天下午三点买菜'), new Date(2026, 11, 26, 15));
+  assert.deepEqual(suggested('15分钟后买菜'), new Date(2026, 11, 25, 18, 15));
+  assert.deepEqual(suggested('买菜', '2026-12-24'), new Date(2026, 11, 25, 19));
+  assert.deepEqual(suggested('买菜', 'invalid'), new Date(2026, 11, 25, 19));
+});

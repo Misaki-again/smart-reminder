@@ -67,11 +67,11 @@ export const INITIAL_PREFERENCE_RULES: PreferenceRule[] = [
  */
 export function extractSenderTag(text: string): string | undefined {
   const trimmed = text.trim();
-  const bracketMatch = trimmed.match(/^[【\[]([^】\]]{2,14})[】\]]/);
+  const bracketMatch = trimmed.match(/^[【[]([^】\]]{2,14})[】\]]/);
   if (bracketMatch) {
     return bracketMatch[1].trim();
   }
-  const speakerMatch = trimmed.match(/^([\u4e00-\u9fa5A-Za-z0-9_\-]{2,8})[：:]\s*\S/);
+  const speakerMatch = trimmed.match(/^([\u4e00-\u9fa5A-Za-z0-9_-]{2,8})[：:]\s*\S/);
   if (speakerMatch && !/^[^：:]*\d[：:]\d{2}/.test(trimmed)) {
     const candidate = speakerMatch[1].trim();
     if (!/^(注意|提示|通知|时间|地点|取件码|验证码|账单)$/.test(candidate)) {
@@ -262,7 +262,7 @@ export function parseNaturalLanguageRule(
   const action: MemoryRuleAction = ignore ? 'always_ignore' : 'always_keep';
   const urgent = /紧急|最高|立刻|马上|高优/.test(input);
 
-  const quoted = input.match(/[「『"“'【\[]([^」』"”'】\]]+)[」』"”'】\]]/);
+  const quoted = input.match(/[「『"“'【[]([^」』"”'】\]]+)[」』"”'】\]]/);
   const from = input.match(/(?:来自|来源是?)\s*([\u4e00-\u9fa5A-Za-z0-9_-]+?)(?=发来|发的|的(?:消息|通知|短信|推送|提醒)|一律|全部|都|别烦|必提醒|[，,\s]|$)/)
     || input.match(/^(?:所有|凡是|收到)?\s*([\u4e00-\u9fa5A-Za-z0-9_-]+?)(?:发的|发来的)/);
   const keyword = input.match(/(?:包含|带有|含有|关于|提到|^有)\s*([\u4e00-\u9fa5A-Za-z0-9_-]+?)(?=的|都|一律|消息|通知|短信|别烦|必提醒|[，,\s]|$)/);
@@ -284,7 +284,7 @@ export function parseNaturalLanguageRule(
       .replace(/(?:的消息|的通知|的短信|一律|全部|都|必须|必|要|紧急|高优先级|别烦我|不再?提醒|不要提醒|忽略|屏蔽|提醒我?)+$/, '')
       .trim();
   }
-  if (!pattern || /[「」『』“”【】"\[\]]/.test(pattern) || (isLoginOtp(pattern) && !ignore)) return null;
+  if (!pattern || /[「」『』“”【】"[\]]/.test(pattern) || (isLoginOtp(pattern) && !ignore)) return null;
   const subject = (matchField === 'sender' ? '来自' : '包含') + '「' + pattern + '」的消息';
   const instruction = ignore ? '忽略' : urgent ? '紧急提醒' : '总是提醒';
   return {

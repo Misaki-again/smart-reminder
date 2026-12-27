@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AppState, Linking, Platform, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { ActionButton } from '@/components/Controls';

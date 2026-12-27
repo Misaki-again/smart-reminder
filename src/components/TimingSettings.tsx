@@ -1,4 +1,3 @@
-import React from 'react';
 import { StyleSheet, Switch, Text, View } from 'react-native';
 
 import { Options } from '@/components/Controls';

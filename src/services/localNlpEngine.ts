@@ -256,7 +256,7 @@ export function extractKeyCodeAndLocation(text: string): { keyCode?: string; loc
   let location: string | undefined;
 
   const codeMatch = text.match(
-    /(?:取件码|提取码|核销码|取餐码|取货码|预约号)[：:\s为是]*([A-Za-z0-9][A-Za-z0-9\-]{2,15})/
+    /(?:取件码|提取码|核销码|取餐码|取货码|预约号)[：:\s为是]*([A-Za-z0-9][A-Za-z0-9-]{2,15})/
   );
   if (codeMatch) {
     keyCode = codeMatch[1];
@@ -495,8 +495,8 @@ export function buildSmartTitle(
   }
 
   const stripped = text
-    .replace(/^[【\[][^】\]]+[】\]]\s*/, '')
-    .replace(/^[\u4e00-\u9fa5A-Za-z0-9_\-]{2,8}[：:](?!\d{2}(?!\d))\s*/, '')
+    .replace(/^[【[][^】\]]+[】\]]\s*/, '')
+    .replace(/^[\u4e00-\u9fa5A-Za-z0-9_-]{2,8}[：:](?!\d{2}(?!\d))\s*/, '')
     .replace(/[。！!？?]+$/, '')
     .trim();
 

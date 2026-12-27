@@ -74,15 +74,14 @@ export default function MemoryScreen() {
               <TextInput accessibilityLabel="规则内容" style={field} value={input} onChangeText={setInput}
                 placeholder="例如，物业发的消息必须提醒" placeholderTextColor={p.textMuted}
                 multiline maxLength={160} editable={!busy} />
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 7 }}
-                keyboardShouldPersistTaps="handled">
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                 {EXAMPLES.map(entry => (
                   <Pressable accessibilityRole="button" key={entry.title} onPress={() => setInput(entry.text)}
                     style={[styles.pill, { borderColor: p.borderStrong }]}>
                     <Text style={{ color: p.textSecondary, fontSize: 13 }}>{entry.title}</Text>
                   </Pressable>
                 ))}
-              </ScrollView>
+              </View>
               {draft ? (
                 <View style={[styles.preview, { backgroundColor: p.accentSoft }]}>
                   <Text style={{ color: p.accent, fontSize: 14, fontWeight: '600', lineHeight: 21 }}>{draft.label}</Text>
@@ -151,7 +150,7 @@ const styles = StyleSheet.create({
   label: { fontSize: 16, fontWeight: '600' },
   note: { fontSize: 13, lineHeight: 20 },
   input: { fontSize: 16, lineHeight: 23, borderRadius: 13, textAlignVertical: 'top', padding: 13, minHeight: 80 },
-  pill: { borderRadius: 12, paddingHorizontal: 10, minHeight: 36, borderWidth: 1, justifyContent: 'center' },
+  pill: { borderRadius: 12, paddingHorizontal: 8, minHeight: 38, minWidth: '22%', flexGrow: 1, alignItems: 'center', borderWidth: 1, justifyContent: 'center' },
   preview: { borderRadius: 13, gap: 5, padding: 12 },
   rule: { flexDirection: 'row', gap: 6, paddingTop: 13, borderTopWidth: 1, alignItems: 'center' },
 });

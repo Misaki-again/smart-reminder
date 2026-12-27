@@ -500,7 +500,7 @@ export function buildSmartTitle(
     .replace(/[。！!？?]+$/, '')
     .trim();
 
-  return stripped.length > 24 ? `${stripped.slice(0, 24)}…` : stripped || '重要待办提醒';
+  return stripped.length > 24 ? `${stripped.slice(0, 24)}…` : stripped || '待办提醒';
 }
 
 /**

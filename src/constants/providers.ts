@@ -135,7 +135,7 @@ export const CATEGORY_META: Record<
     softBg: '#EDE9FE',
   },
   task: {
-    label: '重要待办',
+    label: '待办',
     icon: 'checkmark-circle-outline',
     color: '#059669',
     softBg: '#D1FAE5',

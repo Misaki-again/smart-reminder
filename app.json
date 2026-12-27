@@ -13,9 +13,9 @@
       "supportsTablet": true,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false,
-        "NSPhotoLibraryUsageDescription": "用于读取您选择的聊天截图或通知图片，自动识别其中的重要时间与取件码并设置提醒。",
-        "NSCalendarsFullAccessUsageDescription": "用于将识别出的重要会议与出行时间同步至您的 iPhone 日历。",
-        "NSRemindersFullAccessUsageDescription": "用于将自动筛选出的待办事项写入您的 iPhone 原生提醒事项，实现锁屏常驻提醒。"
+        "NSPhotoLibraryUsageDescription": "用于选择需要识别的截图。确认提交后，图片会发送给您配置的识别服务。",
+        "NSCalendarsFullAccessUsageDescription": "用于查找可写入的日历，并按您的操作添加本次提醒的日历副本。",
+        "NSRemindersFullAccessUsageDescription": "用于查找可写入的列表，并将您选择的待办添加到系统提醒事项。"
       }
     },
     "android": {
@@ -48,8 +48,8 @@
       [
         "expo-calendar",
         {
-          "calendarPermission": "用于将重要日程写入您的系统日历。",
-          "remindersPermission": "用于将重要待办写入您的 iPhone 原生提醒事项。"
+          "calendarPermission": "用于查找可写入的日历，并按您的操作添加本次提醒的日历副本。",
+          "remindersPermission": "用于查找可写入的列表，并将您选择的待办添加到系统提醒事项。"
         }
       ],
       [
@@ -57,7 +57,7 @@
         {
           "cameraPermission": false,
           "microphonePermission": false,
-          "photosPermission": "用于读取聊天截图并智能识别提醒时间与取件码。"
+          "photosPermission": "用于选择需要识别的截图。确认提交后，图片会发送给您配置的识别服务。"
         }
       ],
       [

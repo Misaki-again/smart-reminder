@@ -154,28 +154,27 @@ export async function cancelReminderNotification(
 }
 
 export async function sendTestNotification(
-  title = '🔔 Smart Reminder · 锁屏提醒测试',
-  body = '智能通知推送正常！当有快递、会议或还款到期时，iPhone 会这样准点提醒你。'
+  title = 'Smart Reminder · 通知测试',
+  body = '收到这条消息，表示当前设备可以显示测试通知。'
 ): Promise<{ ok: boolean; message: string }> {
   if (Platform.OS === 'web') {
-    if (typeof window !== 'undefined' && 'Notification' in window) {
-      const granted = await ensureNotificationPermission();
-      if (granted) {
+    try {
+      if (await ensureNotificationPermission()) {
         new window.Notification(title, { body });
-        return { ok: true, message: '已在浏览器发送桌面系统通知！在 iPhone 真机上将显示为原生锁屏横幅。' };
+        return { ok: true, message: '已发送浏览器测试通知' };
       }
+    } catch {
+      // Some mobile browsers expose the permission API but disallow the constructor.
+      return { ok: false, message: '当前浏览器无法显示桌面通知，请使用手机 App 测试' };
     }
-    return {
-      ok: false,
-      message: '此浏览器未开放通知权限，未发送测试通知。',
-    };
+    return { ok: false, message: '此浏览器未开放通知权限，未发送测试通知' };
   }
 
   const granted = await ensureNotificationPermission();
   if (!granted) {
     return {
       ok: false,
-      message: '未开启通知权限，请在 iPhone「设置 -> 通知」中允许通知。',
+      message: '未开启通知权限，请在设备的系统设置中允许通知。',
     };
   }
 
@@ -188,7 +187,7 @@ export async function sendTestNotification(
         repeats: false,
       },
     });
-    return { ok: true, message: '测试通知已发出，2 秒后将在手机顶部弹出！' };
+    return { ok: true, message: '已安排 2 秒后的测试通知，请检查设备提示' };
   } catch (e) {
     return {
       ok: false,

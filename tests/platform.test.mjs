@@ -70,7 +70,7 @@ const { clipboard } = await import('expo-clipboard');
 const { calendars } = await import('expo-calendar');
 const { data, default: storage } = await import('@react-native-async-storage/async-storage');
 const { calls } = await import('expo-notifications');
-const { copyToClipboard, syncToSystemReminderOrCalendar, scheduleReminderNotification, getNotificationRepairs,
+const { copyToClipboard, sendTestNotification, syncToSystemReminderOrCalendar, scheduleReminderNotification, getNotificationRepairs,
   listenForReminderResponses, configureNotificationsOnce } = await import('@/services/nativeBridge');
 const { loadStoredReminders, loadStoredRules, saveProviderApiKeyStorage,
   loadProviderApiKey, saveRecognitionSettings, loadStoredTiming } = await import('@/services/storage');
@@ -210,4 +210,24 @@ test('copy feedback respects both denied results and clipboard exceptions', asyn
     clipboard.status = state;
     assert.equal(await copyToClipboard('测试'), state === 'saved');
   }
+});
+
+test('web test notifications handle browsers with unsupported constructors and denied permission', async t => {
+  Platform.OS = 'web';
+  const browser = {};
+  globalThis.window = browser;
+  t.after(() => { delete globalThis.window; });
+  assert.equal((await sendTestNotification()).ok, false);
+  browser.Notification = class {
+    static permission = 'granted';
+    constructor() { throw Error('unsupported'); }
+  };
+  assert.equal((await sendTestNotification()).ok, false);
+  browser.Notification = class {
+    static permission = 'default';
+    static requestPermission = async () => 'denied';
+  };
+  assert.equal((await sendTestNotification()).ok, false);
+  browser.Notification.permission = 'granted';
+  assert.equal((await sendTestNotification()).ok, true);
 });

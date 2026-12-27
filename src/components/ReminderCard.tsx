@@ -57,6 +57,8 @@ export function ReminderCard({ item, grouped = false }: { item: ReminderItem; gr
           </View>
         )}
         <Pressable accessibilityRole="button" accessibilityLabel={'查看 ' + title} onPress={open}
+          accessibilityHint={pending ? [urgent ? '紧急' : item.priority === 'high' ? '重要' : '',
+            reminderTimeLabel(item, now), item.recurrenceLabel, meta.label].filter(Boolean).join('，') : done ? '已完成' : '已过滤'}
           style={({ pressed }) => [styles.body, { opacity: pressed ? 0.6 : 1 }]}>
           <View style={styles.titleRow}>
             <Text numberOfLines={2} style={[styles.title, { color: done ? p.textMuted : p.text,

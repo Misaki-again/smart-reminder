@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useState } from 'react';
-import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { IconButton } from '@/components/Controls';
 import { useSmartRemind } from '@/context/AppContext';
@@ -107,8 +107,7 @@ export function DateTimeField({ value, onChange }: {
           </View>
         </View>
       )}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
-        contentContainerStyle={{ gap: 6 }}>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
         {presets(now).map(({ label, due }) => (
           <Pressable key={label} accessibilityRole="button"
             style={[styles.preset, { borderColor: p.borderStrong }]}
@@ -116,7 +115,7 @@ export function DateTimeField({ value, onChange }: {
             <Text style={{ color: p.textSecondary, fontSize: 13, fontWeight: '500' }}>{label}</Text>
           </Pressable>
         ))}
-      </ScrollView>
+      </View>
     </View>
   );
 }
@@ -127,7 +126,7 @@ const styles = StyleSheet.create({
     borderRadius: 12, gap: 6, paddingHorizontal: 6, paddingVertical: 5 },
   clock: { width: 46, minHeight: 46, borderRadius: 12, fontWeight: '600', textAlign: 'center', fontSize: 20,
     fontVariant: ['tabular-nums'], padding: 0 },
-  preset: { minHeight: 36, paddingHorizontal: 10, borderRadius: 10, borderWidth: 1, justifyContent: 'center' },
+  preset: { minHeight: 38, paddingHorizontal: 9, flexGrow: 1, alignItems: 'center', borderRadius: 10, borderWidth: 1, justifyContent: 'center' },
   calendar: { paddingBottom: 8, borderRadius: 14, borderWidth: 1 },
   grid: { flexDirection: 'row', flexWrap: 'wrap' },
   weekday: { width: '14.2857%', textAlign: 'center', fontSize: 12, lineHeight: 30 },

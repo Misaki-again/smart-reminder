@@ -20,7 +20,7 @@ test('private notifications include only generic text, opaque reminder ID and sc
   assert.equal(privateContent.categoryIdentifier, REMINDER_CATEGORY);
   assert.doesNotMatch(JSON.stringify(privateContent), /取快递|3111|幸福里/);
   assert.doesNotMatch(JSON.stringify(request.content.data), /3111|幸福里/);
-  assert.match(request.content.body, /3111/);
+  assert.equal(request.content.body.match(/3111/g)?.length, 1);
 });
 
 test('tap opens details and the two buttons target the exact delivered occurrence', () => {
@@ -69,4 +69,48 @@ test('repair failure rolls back new requests and preserves the entire previous s
   store.hydrate([item, other]);
   await assert.rejects(store.commit(notificationRepairs([item, other], [], true, now), true, true), /安排通知/);
   assert.deepEqual(cancelled, ['new']);
+});
+
+test('repair removes stale public copies and prefers the correct private request over a duplicate', async () => {
+  const missing = { ...item, notificationId: 'other-item-request' };
+  const privateCopy = { identifier: 'private-copy', content: notificationContent(item, true) };
+  const duplicate = { ...privateCopy, identifier: 'duplicate' };
+  const foreign = { identifier: missing.notificationId, content: notificationContent({ ...item, id: 'rem-other' }, true) };
+  const requests = [request, privateCopy, duplicate, foreign, { identifier: 'test', content: {} }];
+  const cancel = [];
+  const store = createReminderStore({
+    save: async () => { assert.deepEqual(cancel, []); }, publish: () => {},
+    schedule: async () => assert.fail('a matching private request already exists'),
+    cancel: async id => cancel.push(id),
+  });
+  store.hydrate([missing]);
+  const changes = notificationRepairs([missing], requests, true, now);
+  const { saved } = await store.commit(changes, true, true);
+  assert.equal(saved[0].notificationId, 'private-copy');
+  assert.deepEqual(cancel, [request.identifier, 'duplicate']);
+  assert.deepEqual(notificationRepairs(saved, [privateCopy, foreign], true, now), []);
+  const current = { ...item, notificationId: 'duplicate' };
+  const [change] = notificationRepairs([current], requests, true, now);
+  assert.equal(change.after.notificationId, 'duplicate');
+  assert.deepEqual(change.retireIds, [request.identifier, 'private-copy']);
+});
+
+test('repair waits for durable storage before replacing a notification whose saved ID was lost', async () => {
+  const missing = { ...item, notificationId: undefined };
+  const cancelled = [];
+  let fail = true;
+  const store = createReminderStore({
+    schedule: async () => fail ? 'not-saved' : 'private',
+    cancel: async id => cancelled.push(id),
+    save: async () => { if (fail) throw Error('storage unavailable'); },
+    publish: () => {},
+  });
+  store.hydrate([missing]);
+  const changes = notificationRepairs([missing], [request], true, now);
+  await assert.rejects(store.commit(changes, true, true), /storage/);
+  assert.deepEqual(cancelled, ['not-saved']);
+  fail = false;
+  const { saved } = await store.commit(changes, true, true);
+  assert.equal(saved[0].notificationId, 'private');
+  assert.deepEqual(cancelled, ['not-saved', request.identifier]);
 });

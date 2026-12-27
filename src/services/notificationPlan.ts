@@ -6,11 +6,9 @@ export const SNOOZE_ACTION = 'REMINDER_SNOOZE';
 export const CHANNEL_ID = 'reminders';
 
 export function notificationContent(item: ReminderItem, hideDetails: boolean) {
-  const preview = [
-    item.keyCode && !item.title.includes(item.keyCode) ? item.keyCode : '',
-    item.location && !item.title.includes(item.location) ? item.location : '',
-    item.rawText !== item.title ? item.rawText.slice(0, 80) : '',
-  ].filter(Boolean).join(' · ');
+  const note = item.rawText !== item.title ? item.rawText.slice(0, 80) : '';
+  const detail = (value?: string) => value && !item.title.includes(value) && !note.includes(value) ? value : '';
+  const preview = [detail(item.keyCode), detail(item.location), note].filter(Boolean).join(' · ');
   return {
     title: hideDetails ? '提醒时间到了' : item.title,
     body: hideDetails ? '打开 Smart Reminder 查看详情' : preview || '轻点查看提醒',
@@ -52,21 +50,32 @@ export function notificationIntent(
 export function notificationRepairs(
   items: ReminderItem[], requests: RequestInfo[], hideDetails: boolean, now: Date
 ) {
-  const byId = new Map(requests.map(request => [request.identifier, request]));
-  const byReminder = new Map(requests.map(request => [request.content.data?.reminderId, request]));
-  const changes: { before: ReminderItem; after: ReminderItem; keepNotification?: boolean; requireNotification?: boolean }[] = [];
+  const byReminder = new Map<string, RequestInfo[]>();
+  for (const request of requests) {
+    const id = request.content.data?.reminderId;
+    if (typeof id !== 'string' || !request.identifier) continue;
+    const group = byReminder.get(id) ?? [];
+    group.push(request);
+    byReminder.set(id, group);
+  }
+  const changes = [];
   for (const item of items) {
     if (item.status !== 'pending' || !item.remindAt || !(Date.parse(item.remindAt) > now.getTime() + 2000) ||
         item.id.startsWith('seed-') || (item.syncedToSystem && !item.notificationId)) continue;
-    const existing = (item.notificationId && byId.get(item.notificationId)) || byReminder.get(item.id);
-    const data = existing?.content.data;
-    if (existing && data?.reminderId === item.id && data.occurrence === item.remindAt && data.hideDetails === hideDetails) {
-      if (existing.identifier !== item.notificationId) {
-        changes.push({ before: item, after: { ...item, notificationId: existing.identifier }, keepNotification: true });
-      }
-      continue;
+    // A stale stored identifier may now belong to a different reminder. Only retire requests
+    // whose payload identifies this item, and only after a replacement is durably saved.
+    const group = byReminder.get(item.id) ?? [];
+    const valid = group.filter(request => {
+      const data = request.content.data;
+      return data?.occurrence === item.remindAt && data?.hideDetails === hideDetails;
+    });
+    const keep = valid.find(request => request.identifier === item.notificationId) ?? valid[0];
+    const retireIds = group.map(request => request.identifier).filter(id => id !== keep?.identifier);
+    if (!keep) {
+      changes.push({ before: item, after: item, requireNotification: true, retireIds });
+    } else if (keep.identifier !== item.notificationId || retireIds.length) {
+      changes.push({ before: item, after: { ...item, notificationId: keep.identifier }, keepNotification: true, retireIds });
     }
-    changes.push({ before: item, after: item, requireNotification: true });
   }
   return changes;
 }

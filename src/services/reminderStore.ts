@@ -60,6 +60,8 @@ interface Change {
   after?: ReminderItem;
   keepNotification?: boolean;
   requireNotification?: boolean;
+  /** Explicitly owned requests observed during reconciliation, including duplicates. */
+  retireIds?: string[];
 }
 
 /** Serialize writes so slow analyses and undo never overwrite unrelated reminders. */
@@ -76,12 +78,13 @@ export function createReminderStore(io: ReminderIO) {
     const saved: ReminderItem[] = [];
 
     try {
-      for (const { before, after, keepNotification, requireNotification } of changes) {
+      for (const { before, after, keepNotification, requireNotification, retireIds } of changes) {
         const id = before?.id ?? after?.id;
         if (!id || byId.get(id) !== before) {
           throw new Error('该条提醒已发生变化，请重新操作');
         }
-        if (before?.notificationId && !keepNotification) obsolete.push(before.notificationId);
+        if (retireIds) obsolete.push(...retireIds);
+        else if (before?.notificationId && !keepNotification) obsolete.push(before.notificationId);
         let replacement: ReminderItem | undefined;
         if (after) {
           replacement = { ...after };

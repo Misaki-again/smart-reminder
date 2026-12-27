@@ -4,6 +4,7 @@ import React, {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -12,6 +13,9 @@ import { AppState, Platform, useColorScheme } from 'react-native';
 
 import { AppPalette, getAppPalette } from '@/constants/palette';
 import { switchProvider, DEFAULT_AI_CONFIG } from '@/constants/providers';
+import {
+  existingMessages, messageKey, prepareBatch, shortcutInput, validateCapture, type ReviewRow,
+} from '@/services/captureReview';
 import { analyzeSmartMessage } from '@/services/aiAnalyzer';
 import {
   buildSmartTitle,
@@ -61,7 +65,6 @@ import type {
   PreferenceRule,
   ReminderItem,
   TimingPreferences,
-  TriageBatchSummary,
 } from '@/types/models';
 
 const ALL_PROVIDERS: AIProviderId[] = [
@@ -99,9 +102,8 @@ interface AppContextValue {
   showToast: (msg: string, undo?: { label?: string; action: () => void }) => void;
   dismissToast: () => void;
   captureAndAnalyze: (input: AnalysisInput) => Promise<ReminderItem>;
-  captureBatchAndAnalyze: (
-    messages: { text: string; sourceApp?: string }[]
-  ) => Promise<TriageBatchSummary>;
+  reviewBatch: (inputs: AnalysisInput[]) => Promise<ReviewRow[]>;
+  saveBatch: (items: ReminderItem[]) => Promise<ReminderItem[]>;
   teachPreferenceFromItem: (itemId: string, action: MemoryRuleAction) => Promise<void>;
   addNaturalRule: (input: string) => Promise<PreferenceRule | null>;
   toggleRule: (ruleId: string) => Promise<void>;
@@ -175,7 +177,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const handledUrlRef = useRef<string>('');
+  const processing = useRef(new Set<string>());
 
   const themeMode: 'light' | 'dark' =
     timing.themePreference === 'system'
@@ -290,93 +292,102 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => sub.remove();
   }, [ready, checkClipboardForMessage]);
 
-  const captureInputs = useCallback(async (inputs: AnalysisInput[]) => {
+  const saveCaptured = useCallback(async (items: ReminderItem[], offerUndo: boolean) => {
+    if (!items.length) return [];
+    const { saved, undo } = await store.commit(
+      items.map(after => ({ after })), timing.autoSchedulePush, timing.hideNotificationDetails,
+      current => validateCapture(items, current)
+    );
+    const hits = new Map<string, number>();
+    for (const { matchedRuleId: id } of saved) {
+      if (id) hits.set(id, (hits.get(id) ?? 0) + 1);
+    }
+    const countHits = (factor: number) => {
+      if (hits.size) changeRules(current => current.map(rule => hits.has(rule.id)
+        ? { ...rule, hitCount: Math.max(0, rule.hitCount + factor * hits.get(rule.id)!) } : rule));
+    };
+    countHits(1);
+    if (offerUndo) {
+      const kept = saved.filter(item => item.status === 'pending').length;
+      showToast('已添加 ' + kept + ' 条，过滤 ' + (saved.length - kept) + ' 条' + notificationNote(saved), {
+        action: async () => {
+          try {
+            await store.commit(undo, false);
+            countHits(-1);
+            showToast('已撤销本次导入');
+          } catch {
+            showToast('记录已更改或存储不可用，未撤销本次导入');
+          }
+        },
+      });
+    }
+    await triggerHaptic(saved.some(item => item.status === 'pending') ? 'success' : 'light');
+    return saved;
+  }, [changeRules, showToast, store, timing.autoSchedulePush, timing.hideNotificationDetails]);
+
+  const captureAndAnalyze = useCallback(async (input: AnalysisInput) => {
+    const key = input.imageBase64 ? input.imageUri : messageKey(input.text);
+    if (key && processing.current.has(key)) throw new Error('正在处理这条消息');
+    if (!input.imageBase64 && key && existingMessages(store.snapshot()).has(key)) {
+      throw new Error('这条消息已经在待办中，请查看已有提醒');
+    }
+    if (key) processing.current.add(key);
     setPendingAnalyses(count => count + 1);
     try {
-      const items: ReminderItem[] = [];
-      const hits = new Map<string, number>();
-      // Finish all analyses first. A failed request must not leave orphan notifications.
-      for (const input of inputs) {
-        const result = await analyzeSmartMessage(input, aiConfig, activeApiKey, rules, timing);
-        items.push(buildReminder(input, result));
-        const ruleId = result.matchedRuleId;
-        if (ruleId) hits.set(ruleId, (hits.get(ruleId) ?? 0) + 1);
+      const result = await analyzeSmartMessage(input, aiConfig, activeApiKey, rules, timing);
+      const [created] = await saveCaptured([buildReminder(input, result)], false);
+      if (clipboardCandidate && input.text.trim() === clipboardCandidate) {
+        await saveLastHandledClipboard(clipboardCandidate);
+        setClipboardCandidate(null);
       }
-      if (!items.length) return [];
-      const { saved } = await store.commit(items.map(after => ({ after })), timing.autoSchedulePush, timing.hideNotificationDetails);
-      if (hits.size) {
-        changeRules(current => current.map(rule => hits.has(rule.id)
-          ? { ...rule, hitCount: rule.hitCount + hits.get(rule.id)! } : rule));
-      }
-      await triggerHaptic(saved.some(item => item.status === 'pending') ? 'success' : 'light');
-      return saved;
+      return created;
+    } finally {
+      if (key) processing.current.delete(key);
+      setPendingAnalyses(count => count - 1);
+    }
+  }, [activeApiKey, aiConfig, clipboardCandidate, rules, saveCaptured, store, timing]);
+
+  const reviewBatch = useCallback(async (inputs: AnalysisInput[]) => {
+    setPendingAnalyses(count => count + 1);
+    try {
+      return await prepareBatch(inputs, store.snapshot(),
+        input => analyzeSmartMessage(input, aiConfig, activeApiKey, rules, timing));
     } finally {
       setPendingAnalyses(count => count - 1);
     }
-  }, [activeApiKey, aiConfig, changeRules, rules, store, timing]);
+  }, [activeApiKey, aiConfig, rules, store, timing]);
 
-  const captureAndAnalyze = useCallback(async (input: AnalysisInput) => {
-    const [created] = await captureInputs([input]);
-    if (clipboardCandidate && input.text.trim() === clipboardCandidate) {
-      await saveLastHandledClipboard(clipboardCandidate);
-      setClipboardCandidate(null);
+  const saveBatch = useCallback((items: ReminderItem[]) => saveCaptured(items, true), [saveCaptured]);
+
+  // Always use current rules, without replaying the initial deep link after each settings change.
+  const captureShortcut = useEffectEvent(async (input: AnalysisInput) => {
+    try {
+      const item = await captureAndAnalyze(input);
+      showToast(item.status === 'pending'
+        ? '快捷指令已添加提醒 ' + item.timeLabel + notificationNote([item])
+        : '快捷指令已过滤这条消息');
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '快捷指令解析失败');
     }
-    return created;
-  }, [captureInputs, clipboardCandidate]);
+  });
 
-  const captureBatchAndAnalyze = useCallback(
-    async (messages: { text: string; sourceApp?: string }[]): Promise<TriageBatchSummary> => {
-      const items = await captureInputs(messages.filter(msg => msg.text.trim()).map(msg => ({
-        text: msg.text.trim(), sourceApp: msg.sourceApp || '批量导入',
-      })));
-      const kept = items.filter(item => item.status === 'pending').length;
-      return { total: items.length, kept, filtered: items.length - kept, items };
-    },
-    [captureInputs]
-  );
-
-  // Handle incoming iOS Shortcut Deep Links: smartreminder://capture?text=...&source=...
   useEffect(() => {
-    if (!ready) return;
-
-    const handleIncomingUrl = async (url: string | null) => {
-      if (!url || handledUrlRef.current === url) return;
-      const parsed = Linking.parse(url);
-      const queryText =
-        typeof parsed.queryParams?.text === 'string'
-          ? parsed.queryParams.text
-          : typeof parsed.queryParams?.capture === 'string'
-          ? parsed.queryParams.capture
-          : '';
-      if (!queryText.trim()) return;
-
-      handledUrlRef.current = url;
-      const source =
-        typeof parsed.queryParams?.source === 'string' && parsed.queryParams.source.trim()
-          ? parsed.queryParams.source.trim()
-          : 'iPhone 快捷指令';
-
-      try {
-        const created = await captureAndAnalyze({
-          text: queryText,
-          sourceApp: source,
-        });
-        showToast(
-          created.status === 'pending'
-            ? `快捷指令已捕获：${created.title}（${created.timeLabel}）${notificationNote([created])}`
-            : `快捷指令已静默过滤：${created.title}`
-        );
-      } catch (e) {
-        showToast(e instanceof Error ? e.message : '快捷指令解析失败');
-      }
+    if (!ready || Platform.OS === 'web') return;
+    let active = true;
+    let last: { url: string; at: number } | undefined;
+    const handle = (url: string | null) => {
+      const input = shortcutInput(url);
+      if (!active || !url || !input || (last?.url === url && Date.now() - last.at < 3000)) return;
+      last = { url, at: Date.now() };
+      void captureShortcut(input);
     };
-
-    Linking.getInitialURL().then(handleIncomingUrl).catch(() => {});
-    const sub = Linking.addEventListener('url', (event) => {
-      handleIncomingUrl(event.url);
-    });
-    return () => sub.remove();
-  }, [ready, captureAndAnalyze, showToast]);
+    const sub = Linking.addEventListener('url', event => handle(event.url));
+    Linking.getInitialURL().then(handle).catch(() => {});
+    return () => {
+      active = false;
+      sub.remove();
+    };
+  }, [ready]);
 
   const changeReminders = useCallback(async (
     changes: Parameters<typeof store.commit>[0],
@@ -701,7 +712,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       showToast,
       dismissToast,
       captureAndAnalyze,
-      captureBatchAndAnalyze,
+      reviewBatch,
+      saveBatch,
       teachPreferenceFromItem,
       addNaturalRule,
       toggleRule,
@@ -742,7 +754,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       showToast,
       dismissToast,
       captureAndAnalyze,
-      captureBatchAndAnalyze,
+      reviewBatch,
+      saveBatch,
       teachPreferenceFromItem,
       addNaturalRule,
       toggleRule,

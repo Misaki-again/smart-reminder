@@ -43,7 +43,18 @@ const VALID_RECURRENCES: RecurrenceFrequency[] = [
 ];
 
 function normalizeBaseUrl(url: string): string {
-  return url.trim().replace(/\/+$/, '');
+  let parsed: URL;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    throw new Error('请检查服务地址');
+  }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+  if ((parsed.protocol !== 'https:' && !(local && parsed.protocol === 'http:')) ||
+      parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error('请使用不含密钥和查询参数的 HTTPS 服务地址');
+  }
+  return parsed.toString().replace(/\/+$/, '');
 }
 
 function extractJsonObject(raw: string): Record<string, unknown> | null {
@@ -85,9 +96,9 @@ export async function analyzeSmartMessage(
   const trimmedKey = (apiKey || '').trim();
 
   if (aiConfig.providerId === 'local_only' || !trimmedKey || !aiConfig.baseUrl.trim()) {
-    if (hasImage && !input.text.trim()) {
+    if (hasImage) {
       throw new Error(
-        '截图视觉识别需要配置支持识图的 AI 密钥（推荐在「AI 与上架」中选择通义千问 Qwen、Google Gemini 或 GPT-4o）'
+        '截图视觉识别需要配置支持识图的 AI 密钥（推荐在「设置」中选择通义千问 Qwen、Google Gemini 或 GPT-4o）'
       );
     }
     return analyzeWithLocalEngine(input, rules, timing);
@@ -106,7 +117,7 @@ export async function analyzeSmartMessage(
 
   if (hasImage && !preset.supportsVision) {
     throw new Error(
-      `当前选择的「${preset.name}」默认模型不支持图片识别，请在「AI 与上架」中切换到通义千问 Qwen、Gemini 或自定义视觉模型`
+      `当前选择的「${preset.name}」默认模型不支持图片识别，请在「设置」中切换到通义千问 Qwen、Gemini 或自定义视觉模型`
     );
   }
 
@@ -182,21 +193,22 @@ ${memoryBlock}
     });
 
     if (!response.ok) {
-      const errBody = await response.text().catch(() => '');
-      throw new Error(`AI 接口返回 HTTP ${response.status}: ${errBody.slice(0, 120)}`);
+      throw new Error('AI 请求失败，HTTP ' + response.status + '，请检查密钥和模型设置');
     }
 
     const data = await response.json();
     const content: string = data?.choices?.[0]?.message?.content || '';
     const parsed = extractJsonObject(content);
-    if (!parsed) {
+    if (!parsed || typeof parsed.keep !== 'boolean') {
       throw new Error('AI 返回格式无法解析为 JSON');
     }
 
     const effectiveText =
       input.text.trim() || String(parsed.extractedText || parsed.title || '').trim();
-    if (isLoginOtp(String(parsed.extractedText || ''))) {
-      return analyzeWithLocalEngine({ text: String(parsed.extractedText), now }, rules, timing);
+    const privateText = [parsed.extractedText, parsed.title, parsed.keyCode, parsed.reason, parsed.senderTag, parsed.location]
+      .find(value => typeof value === 'string' && isLoginOtp(value));
+    if (typeof privateText === 'string') {
+      return analyzeWithLocalEngine({ text: privateText, now }, rules, timing);
     }
     const senderTag =
       String(parsed.senderTag || '').trim() || extractSenderTag(effectiveText);
@@ -224,7 +236,7 @@ ${memoryBlock}
 
     const matchedRule = evaluatePreferenceRules(effectiveText, senderTag, category, rules);
 
-    let keep = Boolean(parsed.keep);
+    let keep = parsed.keep;
     let reason = String(parsed.reason || 'AI 智能语义分析完成').trim();
 
     if (matchedRule) {
@@ -338,20 +350,19 @@ export async function testAIConnection(
 
     const latencyMs = Date.now() - start;
     if (!res.ok) {
-      const detail = await res.text().catch(() => '');
       return {
         ok: false,
         latencyMs,
-        message: `HTTP ${res.status}：请检查 API Key、模型名称或账户余额（${detail.slice(0, 80)}）`,
+        message: 'HTTP ' + res.status + '，请检查 API Key、模型名称或账户余额',
       };
     }
 
     const json = await res.json();
-    const reply = String(json?.choices?.[0]?.message?.content || '').trim();
+    if (!json?.choices?.[0]?.message?.content) throw new Error('服务没有返回有效消息');
     return {
       ok: true,
       latencyMs,
-      message: `连接成功（耗时 ${latencyMs}ms）· 模型响应：「${reply.slice(0, 20) || 'OK'}」`,
+      message: '连接成功，用时 ' + latencyMs + ' 毫秒',
     };
   } catch (e) {
     return {

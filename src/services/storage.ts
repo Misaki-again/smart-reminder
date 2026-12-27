@@ -56,7 +56,7 @@ export async function loadStoredReminders(): Promise<ReminderItem[]> {
   return items.map((item) => item.status === 'ignored' && isLoginOtp(item.rawText)
     ? { ...item, rawText: '[验证码已隐藏]', title: '一次性验证码', keyCode: undefined,
         imageUri: undefined, senderTag: undefined, reason: '已在本机隐藏验证码' }
-    : item);
+    : item.imageUri?.startsWith('data:') ? { ...item, imageUri: undefined, fromImage: true } : item);
 }
 
 export async function saveStoredReminders(items: ReminderItem[]): Promise<void> {

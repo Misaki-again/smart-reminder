@@ -221,16 +221,16 @@ export function splitBatchMessages(rawBlock: string): string[] {
 
   // Split on blank lines first; if single paragraph with multiple lines, split per non-empty line
   const byBlank = normalized
-    .split(/\n{2,}/)
+    .split(/\n[ \t]*\n+/)
     .map((s) => s.trim())
-    .filter((s) => s.length >= 3);
+    .filter(Boolean);
 
   if (byBlank.length > 1) return byBlank;
 
   const byLine = normalized
     .split('\n')
     .map((s) => s.trim())
-    .filter((s) => s.length >= 3);
+    .filter(Boolean);
 
   return byLine.length > 1 ? byLine : [normalized];
 }

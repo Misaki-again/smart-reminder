@@ -35,7 +35,12 @@ function initialTime(item: ReminderItem | undefined, day: string | undefined, no
   }
 }
 
-export function ReminderEditor({ item, day, initialTitle }: { item?: ReminderItem; day?: string; initialTitle?: string }) {
+export function ReminderEditor({ item, day, initialTitle, onClose }: {
+  item?: ReminderItem;
+  day?: string;
+  initialTitle?: string;
+  onClose?: (saved: boolean) => void;
+}) {
   const router = useRouter();
   const { palette: p, timing, saveReminder, now, showToast, completeReminder, deleteReminder,
     syncReminderToSystem, teachPreferenceFromItem } = useSmartRemind();
@@ -76,14 +81,17 @@ export function ReminderEditor({ item, day, initialTitle }: { item?: ReminderIte
     draft.keyCode !== item.keyCode || draft.location !== item.location);
   const error = (!manualTime && suggestion.error) || (!due && '请检查日期和时间，使用 24 小时制') ||
     (title.trim() ? validateDraft(draft, now) : undefined);
-  const close = () => router.canGoBack() ? router.back() : router.replace('/');
+  const close = () => onClose ? onClose(false) : router.canGoBack() ? router.back() : router.replace('/');
   const canSave = !saving && !!title.trim() && !error;
   const save = async () => {
     if (!canSave || savingRef.current) return;
     savingRef.current = true;
     setSaving(true);
     try {
-      if (await saveReminder(draft, item)) close();
+      if (await saveReminder(draft, item)) {
+        if (onClose) onClose(true);
+        else close();
+      }
     } finally {
       savingRef.current = false;
       setSaving(false);

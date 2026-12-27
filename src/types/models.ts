@@ -50,7 +50,9 @@ export interface ReminderItem {
   matchedRuleSummary?: string;
   notificationId?: string;
   syncedToSystem?: boolean;
+  /** Older builds stored attachment URIs. New records only retain the source flag. */
   imageUri?: string;
+  fromImage?: boolean;
   confidence: number;
   createdAt: string;
   completedAt?: string;
@@ -143,11 +145,4 @@ export interface AnalysisInput {
   imageMimeType?: string;
   imageUri?: string;
   now?: Date;
-}
-
-export interface TriageBatchSummary {
-  total: number;
-  kept: number;
-  filtered: number;
-  items: ReminderItem[];
 }

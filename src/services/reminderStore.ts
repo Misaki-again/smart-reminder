@@ -19,7 +19,7 @@ export function buildReminder(input: AnalysisInput, result: AnalysisResult): Rem
     id: `rem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     rawText,
     sourceApp: input.sourceApp || (input.imageBase64 ? '截图识别' : '随手记'),
-    imageUri: redactInput ? undefined : input.imageUri,
+    fromImage: !redactInput && !!input.imageBase64 || undefined,
     status: keep ? 'pending' : 'ignored',
     recurrence: recurrence === 'none' ? undefined : recurrence,
     monthlyDay: recurrence === 'monthly' ? getMonthlyDay(rawText) ?? date?.getDate() : undefined,
@@ -119,8 +119,15 @@ export function createReminderStore(io: ReminderIO) {
       current = items;
       io.publish(current);
     },
-    commit(changes: Change[], autoSchedule: boolean, hideDetails = false) {
-      const work = tail.then(() => apply(changes, autoSchedule, hideDetails));
+    snapshot(): readonly ReminderItem[] {
+      return current;
+    },
+    commit(changes: Change[], autoSchedule: boolean, hideDetails = false,
+      validate?: (items: readonly ReminderItem[]) => void) {
+      const work = tail.then(() => {
+        validate?.(current);
+        return apply(changes, autoSchedule, hideDetails);
+      });
       tail = work.then(() => {}, () => {});
       return work;
     },

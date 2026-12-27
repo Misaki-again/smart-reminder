@@ -12,10 +12,8 @@
       "buildNumber": "1",
       "supportsTablet": true,
       "infoPlist": {
-        "CFBundleDisplayName": "Smart Reminder",
         "ITSAppUsesNonExemptEncryption": false,
         "NSPhotoLibraryUsageDescription": "用于读取您选择的聊天截图或通知图片，自动识别其中的重要时间与取件码并设置提醒。",
-        "NSCameraUsageDescription": "用于拍摄票据、海报或通知文字并自动创建提醒。",
         "NSCalendarsFullAccessUsageDescription": "用于将识别出的重要会议与出行时间同步至您的 iPhone 日历。",
         "NSRemindersFullAccessUsageDescription": "用于将自动筛选出的待办事项写入您的 iPhone 原生提醒事项，实现锁屏常驻提醒。"
       }
@@ -36,7 +34,10 @@
     },
     "plugins": [
       "expo-router",
-      "expo-secure-store",
+      [
+        "expo-secure-store",
+        { "faceIDPermission": false }
+      ],
       [
         "expo-notifications",
         {
@@ -54,6 +55,8 @@
       [
         "expo-image-picker",
         {
+          "cameraPermission": false,
+          "microphonePermission": false,
           "photosPermission": "用于读取聊天截图并智能识别提醒时间与取件码。"
         }
       ],

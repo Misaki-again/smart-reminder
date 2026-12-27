@@ -2,6 +2,7 @@ import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import React, { useEffect } from 'react';
+import { ActivityIndicator, Button, Text, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { ToastBanner } from '@/components/ToastBanner';
@@ -10,13 +11,29 @@ import { AppProvider, useSmartRemind } from '@/context/AppContext';
 SplashScreen.preventAutoHideAsync().catch(() => {});
 
 function RootNavigator() {
-  const { ready, themeMode, palette } = useSmartRemind();
+  const { ready, loadFailed, retryLoad, themeMode, palette } = useSmartRemind();
 
   useEffect(() => {
-    if (ready) {
+    if (ready || loadFailed) {
       SplashScreen.hideAsync().catch(() => {});
     }
-  }, [ready]);
+  }, [ready, loadFailed]);
+
+  // No editable screens or deep-link captures until the saved data is available.
+  if (!ready) {
+    return (
+      <View style={{ flex: 1, padding: 28, justifyContent: 'center', gap: 16, backgroundColor: palette.bg }}>
+        {loadFailed ? (
+          <>
+            <Text style={{ color: palette.text, textAlign: 'center' }}>
+              无法读取本地数据。已暂停写入以保护原有记录，请检查设备存储后重试。
+            </Text>
+            <Button title="重新读取" onPress={retryLoad} />
+          </>
+        ) : <ActivityIndicator color={palette.accent} />}
+      </View>
+    );
+  }
 
   return (
     <>

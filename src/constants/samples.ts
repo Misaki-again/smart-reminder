@@ -1,4 +1,4 @@
-import { ReminderItem } from '@/types/models';
+import type { ReminderItem } from '@/types/models';
 
 export interface SimulationScenario {
   id: string;

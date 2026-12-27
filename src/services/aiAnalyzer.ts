@@ -10,6 +10,7 @@ import {
   buildMemoryPromptBlock,
   evaluatePreferenceRules,
   extractSenderTag,
+  isLoginOtp,
 } from '@/services/preferenceMemory';
 import type {
   AIConfig,
@@ -92,12 +93,18 @@ export async function analyzeSmartMessage(
     return analyzeWithLocalEngine(input, rules, timing);
   }
 
+  // Filter private text before constructing an outbound request, including shortcuts.
+  if (input.text.trim()) {
+    const local = analyzeWithLocalEngine(input, rules, timing);
+    if (isLoginOtp(input.text) || (!local.keep && local.matchedRuleId)) return local;
+  }
+
   const preset = AI_PROVIDER_PRESETS[aiConfig.providerId];
   const modelToUse = hasImage
     ? aiConfig.visionModel.trim() || aiConfig.textModel.trim()
     : aiConfig.textModel.trim();
 
-  if (hasImage && !aiConfig.visionModel.trim() && preset && !preset.supportsVision) {
+  if (hasImage && !preset.supportsVision) {
     throw new Error(
       `当前选择的「${preset.name}」默认模型不支持图片识别，请在「AI 与上架」中切换到通义千问 Qwen、Gemini 或自定义视觉模型`
     );
@@ -188,6 +195,9 @@ ${memoryBlock}
 
     const effectiveText =
       input.text.trim() || String(parsed.extractedText || parsed.title || '').trim();
+    if (isLoginOtp(String(parsed.extractedText || ''))) {
+      return analyzeWithLocalEngine({ text: String(parsed.extractedText), now }, rules, timing);
+    }
     const senderTag =
       String(parsed.senderTag || '').trim() || extractSenderTag(effectiveText);
 

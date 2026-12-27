@@ -83,12 +83,28 @@ export const AI_PROVIDER_PRESETS: Record<AIProviderId, AIProviderPreset> = {
 
 export const DEFAULT_AI_CONFIG: AIConfig = {
   providerId: 'local_only',
-  baseUrl: AI_PROVIDER_PRESETS.deepseek.baseUrl,
-  textModel: AI_PROVIDER_PRESETS.deepseek.textModel,
-  visionModel: AI_PROVIDER_PRESETS.qwen.visionModel,
+  baseUrl: '',
+  textModel: AI_PROVIDER_PRESETS.local_only.textModel,
+  visionModel: '',
   enableFallbackToLocal: true,
   temperature: 0.1,
 };
+
+export function switchProvider(config: AIConfig, providerId: AIProviderId): AIConfig {
+  const { baseUrl, textModel, visionModel } = config;
+  const providerSettings = {
+    ...config.providerSettings,
+    [config.providerId]: { baseUrl, textModel, visionModel },
+  };
+  const preset = AI_PROVIDER_PRESETS[providerId];
+  const chosen = providerSettings[providerId] ?? preset;
+  return {
+    ...config, providerId, providerSettings,
+    baseUrl: chosen.baseUrl,
+    textModel: chosen.textModel,
+    visionModel: preset.supportsVision ? chosen.visionModel : '',
+  };
+}
 
 export const CATEGORY_META: Record<
   ReminderCategory,

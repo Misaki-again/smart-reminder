@@ -37,6 +37,8 @@ export interface ReminderItem {
   /** Recurring reminder cycle if detected */
   recurrence?: RecurrenceFrequency;
   recurrenceLabel?: string;
+  /** Original day of month, retained across shorter months. */
+  monthlyDay?: number;
   /** Pickup code, train/flight code, amount, room number, etc. */
   keyCode?: string;
   location?: string;
@@ -101,11 +103,17 @@ export interface AIConfig {
   baseUrl: string;
   textModel: string;
   visionModel: string;
+  providerSettings?: Partial<Record<AIProviderId, {
+    baseUrl: string;
+    textModel: string;
+    visionModel: string;
+  }>>;
   enableFallbackToLocal: boolean;
   temperature: number;
 }
 
 export interface AnalysisResult {
+  redactInput?: boolean;
   keep: boolean;
   title: string;
   senderTag?: string;

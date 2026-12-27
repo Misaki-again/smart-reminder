@@ -22,8 +22,9 @@ import {
   analyzeWithLocalEngine,
   splitBatchMessages,
 } from '@/services/localNlpEngine';
+import { notificationNote } from '@/services/reminderStore';
 import { readClipboardText } from '@/services/nativeBridge';
-import type { ReminderItem, TriageBatchSummary } from '@/types/models';
+import type { TriageBatchSummary } from '@/types/models';
 
 const SOURCES = ['微信', '短信', '系统通知', '网页/笔记'];
 
@@ -32,10 +33,12 @@ export default function CaptureScreen() {
   const {
     aiConfig,
     activeApiKey,
+    reminders,
     rules,
     timing,
     palette,
     isAnalyzing,
+    now,
     captureAndAnalyze,
     captureBatchAndAnalyze,
     showToast,
@@ -50,14 +53,16 @@ export default function CaptureScreen() {
     base64: string;
     mimeType: string;
   } | null>(null);
-  const [lastCreated, setLastCreated] = useState<ReminderItem | null>(null);
+  const [lastCreatedId, setLastCreatedId] = useState<string | null>(null);
+  const lastCreated = reminders.find(item => item.id === lastCreatedId);
   const [batchDigest, setBatchDigest] = useState<TriageBatchSummary | null>(null);
 
   const preset = AI_PROVIDER_PRESETS[aiConfig.providerId];
   const hasVisionReady =
     aiConfig.providerId !== 'local_only' &&
     activeApiKey.trim().length > 0 &&
-    Boolean(aiConfig.visionModel.trim() || preset?.supportsVision);
+    preset.supportsVision &&
+    Boolean(aiConfig.visionModel.trim() || aiConfig.textModel.trim());
 
   // Live instant NLP preview as the user types (inspired by QuickRemind & modern AI capture UX)
   const livePreview = useMemo(() => {
@@ -68,7 +73,7 @@ export default function CaptureScreen() {
       rules,
       timing
     );
-  }, [inputText, mode, rules, selectedSource, timing]);
+  }, [inputText, mode, now, rules, selectedSource, timing]);
 
   const parsedBatchLines = useMemo(
     () => (mode === 'batch' ? splitBatchMessages(batchText) : []),
@@ -126,13 +131,13 @@ export default function CaptureScreen() {
         imageMimeType: pickedImage?.mimeType,
         imageUri: pickedImage?.uri,
       });
-      setLastCreated(created);
+      setLastCreatedId(created.id);
       setBatchDigest(null);
       setInputText('');
       setPickedImage(null);
       showToast(
         created.status === 'pending'
-          ? `✓ 已加入提醒：${created.timeLabel}`
+          ? `✓ 已保存：${created.timeLabel}${notificationNote([created])}`
           : `🛡️ 已自动过滤：${created.title}`
       );
     } catch (e) {
@@ -153,10 +158,10 @@ export default function CaptureScreen() {
         }))
       );
       setBatchDigest(summary);
-      setLastCreated(null);
+      setLastCreatedId(null);
       setBatchText('');
       showToast(
-        `⚡ 批量分拣完成：留下 ${summary.kept} 条提醒，拦截 ${summary.filtered} 条噪音`
+        `⚡ 批量分拣完成：留下 ${summary.kept} 条提醒，拦截 ${summary.filtered} 条噪音${notificationNote(summary.items)}`
       );
     } catch (e) {
       showToast(e instanceof Error ? e.message : '批量分析失败');
@@ -172,9 +177,9 @@ export default function CaptureScreen() {
         }))
       );
       setBatchDigest(summary);
-      setLastCreated(null);
+      setLastCreatedId(null);
       showToast(
-        `⚡ 并发分拣完成：保留 ${summary.kept} 条待办，挡掉 ${summary.filtered} 条噪音`
+        `⚡ 并发分拣完成：保留 ${summary.kept} 条待办，挡掉 ${summary.filtered} 条噪音${notificationNote(summary.items)}`
       );
     } catch (e) {
       showToast(e instanceof Error ? e.message : '模拟失败');
@@ -184,11 +189,11 @@ export default function CaptureScreen() {
   const handleRunScenario = async (text: string, sourceApp: string) => {
     try {
       const created = await captureAndAnalyze({ text, sourceApp });
-      setLastCreated(created);
+      setLastCreatedId(created.id);
       setBatchDigest(null);
       showToast(
         created.status === 'pending'
-          ? `✓ 判定需提醒：${created.title}`
+          ? `✓ 已保存：${created.title}${notificationNote([created])}`
           : `🛡️ 判定无需提醒：${created.title}`
       );
     } catch (e) {
@@ -567,7 +572,7 @@ export default function CaptureScreen() {
                 </Pressable>
               </View>
               <Text style={[styles.digestSub, { color: palette.textSecondary }]}>
-                共处理 {batchDigest.total} 条消息：自动提取并设好{' '}
+                共处理 {batchDigest.total} 条消息，已保存{' '}
                 <Text style={{ fontWeight: '800', color: palette.accent }}>
                   {batchDigest.kept} 条提醒
                 </Text>
@@ -575,7 +580,7 @@ export default function CaptureScreen() {
                 <Text style={{ fontWeight: '800', color: palette.green }}>
                   {batchDigest.filtered} 条噪音
                 </Text>
-                。
+                {notificationNote(batchDigest.items)}。
               </Text>
             </View>
           )}

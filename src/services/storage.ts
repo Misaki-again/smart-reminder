@@ -2,13 +2,14 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
-import { DEFAULT_AI_CONFIG } from '@/constants/providers';
+import { AI_PROVIDER_PRESETS, DEFAULT_AI_CONFIG } from '@/constants/providers';
 import { createSeedReminders } from '@/constants/samples';
 import {
   DEFAULT_TIMING_PREFERENCES,
   INITIAL_PREFERENCE_RULES,
+  isLoginOtp,
 } from '@/services/preferenceMemory';
-import {
+import type {
   AIConfig,
   AIProviderId,
   PreferenceRule,
@@ -28,85 +29,90 @@ function apiKeyStorageName(providerId: AIProviderId): string {
   return `sr_apikey_${providerId}`;
 }
 
+// Only a missing key means first use. Never overwrite an unreadable collection.
+async function loadCollection<T>(
+  key: string,
+  initial: () => T[],
+  validate: (entry: T) => boolean
+): Promise<T[]> {
+  const raw = await AsyncStorage.getItem(key);
+  if (raw === null) {
+    const items = initial();
+    await AsyncStorage.setItem(key, JSON.stringify(items));
+    return items;
+  }
+  const items: unknown = JSON.parse(raw);
+  if (!Array.isArray(items) || !items.every((entry) => entry && validate(entry))) {
+    throw new Error('本地记录格式错误');
+  }
+  return items;
+}
+
 export async function loadStoredReminders(): Promise<ReminderItem[]> {
-  try {
-    const raw = await AsyncStorage.getItem(KEYS.REMINDERS);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
-    }
-  } catch {}
-  const seeded = createSeedReminders();
-  await saveStoredReminders(seeded);
-  return seeded;
+  const items = await loadCollection<ReminderItem>(KEYS.REMINDERS, createSeedReminders,
+    (item) => typeof item.id === 'string' && typeof item.rawText === 'string' &&
+      typeof item.title === 'string' && typeof item.reason === 'string' &&
+      typeof item.timeLabel === 'string' && ['pending', 'ignored', 'done'].includes(item.status));
+  // Hide previously filtered codes from the UI and JSON export on upgrade.
+  return items.map((item) => item.status === 'ignored' && isLoginOtp(item.rawText)
+    ? { ...item, rawText: '[验证码已隐藏]', title: '一次性验证码', keyCode: undefined,
+        imageUri: undefined, senderTag: undefined, reason: '已在本机隐藏验证码' }
+    : item);
 }
 
 export async function saveStoredReminders(items: ReminderItem[]): Promise<void> {
-  try {
-    await AsyncStorage.setItem(KEYS.REMINDERS, JSON.stringify(items));
-  } catch {}
+  await AsyncStorage.setItem(KEYS.REMINDERS, JSON.stringify(items));
 }
 
 export async function loadStoredRules(): Promise<PreferenceRule[]> {
-  try {
-    const raw = await AsyncStorage.getItem(KEYS.RULES);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) return parsed;
-    }
-  } catch {}
-  await saveStoredRules(INITIAL_PREFERENCE_RULES);
-  return INITIAL_PREFERENCE_RULES;
+  return loadCollection<PreferenceRule>(KEYS.RULES, () => INITIAL_PREFERENCE_RULES,
+    (rule) => typeof rule.id === 'string' && typeof rule.pattern === 'string' &&
+      typeof rule.label === 'string');
 }
 
 export async function saveStoredRules(rules: PreferenceRule[]): Promise<void> {
-  try {
-    await AsyncStorage.setItem(KEYS.RULES, JSON.stringify(rules));
-  } catch {}
+  await AsyncStorage.setItem(KEYS.RULES, JSON.stringify(rules));
 }
 
-export async function loadStoredTiming(): Promise<TimingPreferences> {
-  try {
-    const raw = await AsyncStorage.getItem(KEYS.TIMING);
-    if (raw) {
-      return { ...DEFAULT_TIMING_PREFERENCES, ...JSON.parse(raw) };
-    }
-  } catch {}
-  return DEFAULT_TIMING_PREFERENCES;
+async function loadSettings<T extends object>(key: string, defaults: T): Promise<T> {
+  const raw = await AsyncStorage.getItem(key);
+  if (raw === null) return defaults;
+  const settings = JSON.parse(raw);
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+    throw new Error('本地配置格式错误');
+  }
+  return { ...defaults, ...settings };
+}
+
+export function loadStoredTiming(): Promise<TimingPreferences> {
+  return loadSettings(KEYS.TIMING, DEFAULT_TIMING_PREFERENCES);
 }
 
 export async function saveStoredTiming(timing: TimingPreferences): Promise<void> {
-  try {
-    await AsyncStorage.setItem(KEYS.TIMING, JSON.stringify(timing));
-  } catch {}
+  await AsyncStorage.setItem(KEYS.TIMING, JSON.stringify(timing));
 }
 
 export async function loadStoredAIConfig(): Promise<AIConfig> {
-  try {
-    const raw = await AsyncStorage.getItem(KEYS.AI_CONFIG);
-    if (raw) {
-      return { ...DEFAULT_AI_CONFIG, ...JSON.parse(raw) };
-    }
-  } catch {}
-  return DEFAULT_AI_CONFIG;
+  const config = await loadSettings(KEYS.AI_CONFIG, DEFAULT_AI_CONFIG);
+  if (!Object.prototype.hasOwnProperty.call(AI_PROVIDER_PRESETS, config.providerId) ||
+      ![config.baseUrl, config.visionModel, config.textModel].every(value => typeof value === 'string')) {
+    throw new Error('无法读取 AI 配置');
+  }
+  return AI_PROVIDER_PRESETS[config.providerId].supportsVision ? config : { ...config, visionModel: '' };
 }
 
 export async function saveStoredAIConfig(config: AIConfig): Promise<void> {
-  try {
-    await AsyncStorage.setItem(KEYS.AI_CONFIG, JSON.stringify(config));
-  } catch {}
+  await AsyncStorage.setItem(KEYS.AI_CONFIG, JSON.stringify(config));
 }
 
 export async function loadProviderApiKey(providerId: AIProviderId): Promise<string> {
   const keyName = apiKeyStorageName(providerId);
-  try {
-    if (Platform.OS !== 'web') {
-      return (await SecureStore.getItemAsync(keyName)) || '';
-    }
-    return (await AsyncStorage.getItem(keyName)) || '';
-  } catch {
+  if (Platform.OS === 'web') {
+    // Remove plaintext left by earlier builds. New keys live only in React state.
+    await AsyncStorage.removeItem(keyName);
     return '';
   }
+  return (await SecureStore.getItemAsync(keyName)) || '';
 }
 
 export async function saveProviderApiKeyStorage(
@@ -114,31 +120,25 @@ export async function saveProviderApiKeyStorage(
   value: string
 ): Promise<void> {
   const keyName = apiKeyStorageName(providerId);
-  const trimmed = value.trim();
-  try {
-    if (Platform.OS !== 'web') {
-      if (trimmed) {
-        await SecureStore.setItemAsync(keyName, trimmed);
-      } else {
-        await SecureStore.deleteItemAsync(keyName);
-      }
-    } else if (trimmed) {
-      await AsyncStorage.setItem(keyName, trimmed);
-    } else {
-      await AsyncStorage.removeItem(keyName);
-    }
-  } catch {}
+  if (Platform.OS === 'web') return;
+  if (value.trim()) {
+    await SecureStore.setItemAsync(keyName, value.trim());
+  } else {
+    await SecureStore.deleteItemAsync(keyName);
+  }
 }
 
 export async function loadLastHandledClipboard(): Promise<string> {
   try {
-    return (await AsyncStorage.getItem(KEYS.LAST_CLIPBOARD)) || '';
-  } catch {
-    return '';
-  }
+    const value = (await AsyncStorage.getItem(KEYS.LAST_CLIPBOARD)) || '';
+    if (!isLoginOtp(value)) return value;
+    await AsyncStorage.removeItem(KEYS.LAST_CLIPBOARD);
+  } catch {}
+  return '';
 }
 
 export async function saveLastHandledClipboard(text: string): Promise<void> {
+  if (isLoginOtp(text)) return;
   try {
     await AsyncStorage.setItem(KEYS.LAST_CLIPBOARD, text);
   } catch {}

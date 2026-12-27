@@ -8,14 +8,15 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { AppState, useColorScheme } from 'react-native';
+import { AppState, Platform, useColorScheme } from 'react-native';
 
 import { AppPalette, getAppPalette } from '@/constants/palette';
-import { AI_PROVIDER_PRESETS, DEFAULT_AI_CONFIG } from '@/constants/providers';
+import { switchProvider, DEFAULT_AI_CONFIG } from '@/constants/providers';
 import { analyzeSmartMessage } from '@/services/aiAnalyzer';
 import {
   buildSmartTitle,
   computeNextRecurrenceDate,
+  getMonthlyDay,
   formatFriendlyDateTime,
   RECURRENCE_LABELS,
   resolveChineseSchedule,
@@ -32,8 +33,10 @@ import {
 import {
   DEFAULT_TIMING_PREFERENCES,
   deriveRuleFromItem,
+  isLoginOtp,
   parseNaturalLanguageRule,
 } from '@/services/preferenceMemory';
+import { buildReminder, createReminderStore, notificationNote } from '@/services/reminderStore';
 import {
   loadLastHandledClipboard,
   loadProviderApiKey,
@@ -76,6 +79,9 @@ export interface ToastState {
 
 interface AppContextValue {
   ready: boolean;
+  now: Date;
+  loadFailed: boolean;
+  retryLoad: () => void;
   reminders: ReminderItem[];
   rules: PreferenceRule[];
   timing: TimingPreferences;
@@ -118,7 +124,7 @@ interface AppContextValue {
         | 'remindAt'
       >
     >
-  ) => Promise<void>;
+  ) => Promise<boolean | undefined>;
   deleteReminder: (id: string) => Promise<void>;
   syncReminderToSystem: (id: string) => Promise<void>;
   clearFilteredNoise: () => Promise<void>;
@@ -137,8 +143,33 @@ const AppContext = createContext<AppContextValue | null>(null);
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const systemScheme = useColorScheme();
 
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    const refresh = () => setNow(new Date());
+    const timer = setInterval(refresh, 60_000);
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') refresh();
+    });
+    return () => {
+      clearInterval(timer);
+      subscription.remove();
+    };
+  }, []);
+
   const [ready, setReady] = useState(false);
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
+  const [store] = useState(() => createReminderStore({
+    save: saveStoredReminders,
+    publish: setReminders,
+    schedule: scheduleReminderNotification,
+    cancel: cancelReminderNotification,
+  }));
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const retryLoad = useCallback(() => {
+    setLoadFailed(false);
+    setAttempt(n => n + 1);
+  }, []);
   const [rules, setRules] = useState<PreferenceRule[]>([]);
   const [timing, setTiming] = useState<TimingPreferences>(DEFAULT_TIMING_PREFERENCES);
   const [aiConfig, setAIConfig] = useState<AIConfig>(DEFAULT_AI_CONFIG);
@@ -150,7 +181,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     custom: '',
     local_only: '',
   });
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [pendingAnalyses, setPendingAnalyses] = useState(0);
+  const isAnalyzing = pendingAnalyses > 0;
   const [clipboardCandidate, setClipboardCandidate] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
 
@@ -179,8 +211,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         undoLabel: undo ? undo.label || '撤销' : undefined,
         onUndo: undo
           ? () => {
+              dismissToast();
               undo.action();
-              setToast(null);
             }
           : undefined,
       });
@@ -191,11 +223,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         undo ? 4500 : 2800
       );
     },
-    []
+    [dismissToast]
   );
+
+  const rulesRef = useRef<PreferenceRule[]>([]);
+  const ruleWrites = useRef(Promise.resolve());
+  const changeRules = useCallback((change: (current: PreferenceRule[]) => PreferenceRule[]) => {
+    const next = change(rulesRef.current);
+    rulesRef.current = next;
+    setRules(next);
+    ruleWrites.current = ruleWrites.current
+      .then(() => saveStoredRules(next))
+      .catch(() => showToast('偏好修改仅在本次使用期间有效，写入失败'));
+  }, [showToast]);
 
   // Hydrate persistent state
   useEffect(() => {
+    let active = true;
     configureNotificationsOnce();
     (async () => {
       const [loadedReminders, loadedRules, loadedTiming, loadedAI] = await Promise.all([
@@ -210,21 +254,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       );
       const keyMap = Object.fromEntries(keyEntries) as Record<AIProviderId, string>;
 
-      setReminders(loadedReminders);
+      if (!active) return;
+      store.hydrate(loadedReminders);
+      rulesRef.current = loadedRules;
       setRules(loadedRules);
       setTiming(loadedTiming);
       setAIConfig(loadedAI);
       setApiKeys(keyMap);
       setReady(true);
-    })();
-  }, []);
+    })().catch(() => {
+      if (active) setLoadFailed(true);
+    });
+    return () => { active = false; };
+  }, [attempt, store]);
 
   const activeApiKey = apiKeys[aiConfig.providerId] || '';
 
   const checkClipboardForMessage = useCallback(async () => {
     if (!timing.autoDetectClipboard) return;
     const text = await readClipboardText();
-    if (!text || text.length < 6 || text.length > 500) return;
+    if (!text || isLoginOtp(text) || text.length < 6 || text.length > 500) return;
     if (/^https?:\/\/\S+$/.test(text) || /^smartremind(er)?:\/\//.test(text)) return;
 
     const lastHandled = await loadLastHandledClipboard();
@@ -253,162 +302,49 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => sub.remove();
   }, [ready, checkClipboardForMessage]);
 
-  const captureAndAnalyze = useCallback(
-    async (input: AnalysisInput): Promise<ReminderItem> => {
-      setIsAnalyzing(true);
-      try {
-        const result = await analyzeSmartMessage(
-          input,
-          aiConfig,
-          activeApiKey,
-          rules,
-          timing
-        );
-
-        if (result.matchedRuleId) {
-          setRules((prev) => {
-            const updated = prev.map((r) =>
-              r.id === result.matchedRuleId ? { ...r, hitCount: r.hitCount + 1 } : r
-            );
-            saveStoredRules(updated);
-            return updated;
-          });
-        }
-
-        const newItem: ReminderItem = {
-          id: `rem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          title: result.title,
-          rawText: input.text.trim() || result.title,
-          sourceApp: input.sourceApp || (input.imageBase64 ? '截图识别' : '随手记'),
-          senderTag: result.senderTag,
-          category: result.category,
-          priority: result.priority,
-          status: result.keep ? 'pending' : 'ignored',
-          remindAt: result.remindAt,
-          timeLabel: result.timeLabel,
-          recurrence: result.recurrence !== 'none' ? result.recurrence : undefined,
-          recurrenceLabel: result.recurrenceLabel,
-          keyCode: result.keyCode,
-          location: result.location,
-          reason: result.reason,
-          engine: result.engine,
-          matchedRuleId: result.matchedRuleId,
-          matchedRuleSummary: result.matchedRuleSummary,
-          imageUri: input.imageUri,
-          confidence: result.confidence,
-          createdAt: new Date().toISOString(),
-        };
-
-        if (newItem.status === 'pending' && timing.autoSchedulePush) {
-          const notifId = await scheduleReminderNotification(newItem);
-          if (notifId) {
-            newItem.notificationId = notifId;
-          }
-        }
-
-        setReminders((prev) => {
-          const next = [newItem, ...prev];
-          saveStoredReminders(next);
-          return next;
-        });
-
-        if (clipboardCandidate && input.text.trim() === clipboardCandidate) {
-          await saveLastHandledClipboard(clipboardCandidate);
-          setClipboardCandidate(null);
-        }
-
-        await triggerHaptic(result.keep ? 'success' : 'light');
-        return newItem;
-      } finally {
-        setIsAnalyzing(false);
+  const captureInputs = useCallback(async (inputs: AnalysisInput[]) => {
+    setPendingAnalyses(count => count + 1);
+    try {
+      const items: ReminderItem[] = [];
+      const hits = new Map<string, number>();
+      // Finish all analyses first. A failed request must not leave orphan notifications.
+      for (const input of inputs) {
+        const result = await analyzeSmartMessage(input, aiConfig, activeApiKey, rules, timing);
+        items.push(buildReminder(input, result));
+        const ruleId = result.matchedRuleId;
+        if (ruleId) hits.set(ruleId, (hits.get(ruleId) ?? 0) + 1);
       }
-    },
-    [activeApiKey, aiConfig, clipboardCandidate, rules, timing]
-  );
+      if (!items.length) return [];
+      const { saved } = await store.commit(items.map(after => ({ after })), timing.autoSchedulePush);
+      if (hits.size) {
+        changeRules(current => current.map(rule => hits.has(rule.id)
+          ? { ...rule, hitCount: rule.hitCount + hits.get(rule.id)! } : rule));
+      }
+      await triggerHaptic(saved.some(item => item.status === 'pending') ? 'success' : 'light');
+      return saved;
+    } finally {
+      setPendingAnalyses(count => count - 1);
+    }
+  }, [activeApiKey, aiConfig, changeRules, rules, store, timing]);
+
+  const captureAndAnalyze = useCallback(async (input: AnalysisInput) => {
+    const [created] = await captureInputs([input]);
+    if (clipboardCandidate && input.text.trim() === clipboardCandidate) {
+      await saveLastHandledClipboard(clipboardCandidate);
+      setClipboardCandidate(null);
+    }
+    return created;
+  }, [captureInputs, clipboardCandidate]);
 
   const captureBatchAndAnalyze = useCallback(
-    async (
-      messages: { text: string; sourceApp?: string }[]
-    ): Promise<TriageBatchSummary> => {
-      setIsAnalyzing(true);
-      try {
-        const createdItems: ReminderItem[] = [];
-        const hitRuleIds: Record<string, number> = {};
-
-        for (const msg of messages) {
-          const clean = msg.text.trim();
-          if (!clean) continue;
-          const res = await analyzeSmartMessage(
-            { text: clean, sourceApp: msg.sourceApp || '批量导入' },
-            aiConfig,
-            activeApiKey,
-            rules,
-            timing
-          );
-          if (res.matchedRuleId) {
-            hitRuleIds[res.matchedRuleId] = (hitRuleIds[res.matchedRuleId] || 0) + 1;
-          }
-          const item: ReminderItem = {
-            id: `rem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            title: res.title,
-            rawText: clean,
-            sourceApp: msg.sourceApp || '批量导入',
-            senderTag: res.senderTag,
-            category: res.category,
-            priority: res.priority,
-            status: res.keep ? 'pending' : 'ignored',
-            remindAt: res.remindAt,
-            timeLabel: res.timeLabel,
-            recurrence: res.recurrence !== 'none' ? res.recurrence : undefined,
-            recurrenceLabel: res.recurrenceLabel,
-            keyCode: res.keyCode,
-            location: res.location,
-            reason: res.reason,
-            engine: res.engine,
-            matchedRuleId: res.matchedRuleId,
-            matchedRuleSummary: res.matchedRuleSummary,
-            confidence: res.confidence,
-            createdAt: new Date().toISOString(),
-          };
-          if (item.status === 'pending' && timing.autoSchedulePush) {
-            item.notificationId = await scheduleReminderNotification(item);
-          }
-          createdItems.push(item);
-        }
-
-        if (Object.keys(hitRuleIds).length > 0) {
-          setRules((prev) => {
-            const next = prev.map((r) =>
-              hitRuleIds[r.id] ? { ...r, hitCount: r.hitCount + hitRuleIds[r.id] } : r
-            );
-            saveStoredRules(next);
-            return next;
-          });
-        }
-
-        if (createdItems.length > 0) {
-          setReminders((prev) => {
-            const next = [...createdItems, ...prev];
-            saveStoredReminders(next);
-            return next;
-          });
-        }
-
-        const kept = createdItems.filter((i) => i.status === 'pending').length;
-        const filtered = createdItems.length - kept;
-        await triggerHaptic('success');
-
-        return {
-          total: createdItems.length,
-          kept,
-          filtered,
-          items: createdItems,
-        };
-      } finally {
-        setIsAnalyzing(false);
-      }
+    async (messages: { text: string; sourceApp?: string }[]): Promise<TriageBatchSummary> => {
+      const items = await captureInputs(messages.filter(msg => msg.text.trim()).map(msg => ({
+        text: msg.text.trim(), sourceApp: msg.sourceApp || '批量导入',
+      })));
+      const kept = items.filter(item => item.status === 'pending').length;
+      return { total: items.length, kept, filtered: items.length - kept, items };
     },
-    [activeApiKey, aiConfig, rules, timing]
+    [captureInputs]
   );
 
   // Handle incoming iOS Shortcut Deep Links: smartreminder://capture?text=...&source=...
@@ -439,7 +375,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         });
         showToast(
           created.status === 'pending'
-            ? `快捷指令已捕获：${created.title}（${created.timeLabel}）`
+            ? `快捷指令已捕获：${created.title}（${created.timeLabel}）${notificationNote([created])}`
             : `快捷指令已静默过滤：${created.title}`
         );
       } catch (e) {
@@ -454,119 +390,78 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => sub.remove();
   }, [ready, captureAndAnalyze, showToast]);
 
+  const changeReminders = useCallback(async (
+    changes: Parameters<typeof store.commit>[0],
+    message: string,
+    options: { undoable?: boolean; onCommit?: () => void; onUndo?: () => void } = {}
+  ) => {
+    const commit = async (edits: typeof changes) => {
+      try {
+        return await store.commit(edits, timing.autoSchedulePush);
+      } catch {
+        showToast('无法保存，请检查本地存储或刷新后重试');
+        return null;
+      }
+    };
+    const result = await commit(changes);
+    if (!result) return false;
+    options.onCommit?.();
+    const undo = async () => {
+      const restored = await commit(result.undo);
+      if (!restored) return;
+      options.onUndo?.();
+      const note = notificationNote(restored.saved);
+      if (note) showToast('已撤销' + note);
+    };
+    showToast(message + notificationNote(result.saved), options.undoable ? { action: undo } : undefined);
+    await triggerHaptic('light');
+    return true;
+  }, [showToast, store, timing.autoSchedulePush]);
+
   const teachPreferenceFromItem = useCallback(
     async (itemId: string, action: MemoryRuleAction) => {
-      const target = reminders.find((r) => r.id === itemId);
+      const target = reminders.find(r => r.id === itemId);
       if (!target) return;
-
-      const prevSnapshotReminders = reminders;
-      const prevSnapshotRules = rules;
-
       const derived = deriveRuleFromItem(target, action);
-      let finalRuleId = '';
-      let finalRuleLabel = derived.label;
-
-      setRules((prev) => {
-        const existingIdx = prev.findIndex(
-          (r) =>
-            r.matchField === derived.matchField &&
-            r.pattern.toLowerCase() === derived.pattern.toLowerCase()
-        );
-        let next: PreferenceRule[];
-        if (existingIdx !== -1) {
-          const existing = prev[existingIdx];
-          finalRuleId = existing.id;
-          const updatedRule: PreferenceRule = {
-            ...existing,
-            action: derived.action,
-            label: derived.label,
-            priorityOverride: derived.priorityOverride,
-            enabled: true,
-            origin: 'user_feedback',
-            hitCount: existing.hitCount + 1,
-          };
-          finalRuleLabel = updatedRule.label;
-          next = [...prev];
-          next[existingIdx] = updatedRule;
-        } else {
-          finalRuleId = `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-          const createdRule: PreferenceRule = {
-            ...derived,
-            id: finalRuleId,
-            hitCount: 1,
-            createdAt: new Date().toISOString(),
-          };
-          next = [createdRule, ...prev];
-        }
-        saveStoredRules(next);
-        return next;
-      });
-
-      const undoCallback = () => {
-        setReminders(prevSnapshotReminders);
-        saveStoredReminders(prevSnapshotReminders);
-        setRules(prevSnapshotRules);
-        saveStoredRules(prevSnapshotRules);
+      const previous = rules.find(r =>
+        r.matchField === derived.matchField && r.pattern.toLowerCase() === derived.pattern.toLowerCase()
+      );
+      const learned: PreferenceRule = {
+        ...derived,
+        id: previous?.id ?? `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: previous?.createdAt ?? new Date().toISOString(),
+        hitCount: (previous?.hitCount ?? 0) + 1,
       };
-
-      if (action === 'always_ignore') {
-        await cancelReminderNotification(target.notificationId);
-        setReminders((prev) => {
-          const next = prev.map((item) =>
-            item.id === itemId
-              ? {
-                  ...item,
-                  status: 'ignored' as const,
-                  notificationId: undefined,
-                  matchedRuleId: finalRuleId,
-                  matchedRuleSummary: finalRuleLabel,
-                  reason: `已按你的反馈记住：${finalRuleLabel}`,
-                }
-              : item
-          );
-          saveStoredReminders(next);
-          return next;
-        });
-        await triggerHaptic('warning');
-        showToast(`🧠 已记住：${finalRuleLabel}`, { action: undoCallback });
-      } else {
-        const promotedCategory =
-          target.category === 'noise' ? 'task' : target.category;
-        const schedule = resolveChineseSchedule(
-          target.rawText,
-          promotedCategory,
-          'high',
-          timing
-        );
-        const refreshedTitle =
-          target.status === 'ignored' || /(已按偏好静默|营销推送|商业促销广告|已按你的偏好过滤|日常闲聊)/.test(target.title)
-            ? buildSmartTitle(target.rawText, promotedCategory, target.keyCode, target.location)
-            : target.title;
-        const promoted: ReminderItem = {
-          ...target,
-          title: refreshedTitle,
-          status: 'pending',
-          category: promotedCategory,
-          priority: 'high',
-          remindAt: schedule.remindAt.toISOString(),
-          timeLabel: schedule.timeLabel,
-          matchedRuleId: finalRuleId,
-          matchedRuleSummary: finalRuleLabel,
-          reason: `已按你的反馈记住：${finalRuleLabel}`,
-        };
-        if (timing.autoSchedulePush) {
-          promoted.notificationId = await scheduleReminderNotification(promoted);
+      const updated: ReminderItem = {
+        ...target,
+        matchedRuleId: learned.id,
+        matchedRuleSummary: learned.label,
+        reason: '已按你的反馈记住：' + learned.label,
+        status: action === 'always_ignore' ? 'ignored' : 'pending',
+      };
+      if (action === 'always_keep') {
+        const category = target.category === 'noise' ? 'task' : target.category;
+        const schedule = resolveChineseSchedule(target.rawText, category, 'high', timing);
+        updated.category = category;
+        updated.priority = 'high';
+        if (target.status === 'ignored') {
+          updated.title = buildSmartTitle(target.rawText, category, target.keyCode, target.location);
         }
-        setReminders((prev) => {
-          const next = prev.map((item) => (item.id === itemId ? promoted : item));
-          saveStoredReminders(next);
-          return next;
-        });
-        await triggerHaptic('success');
-        showToast(`⭐ 已记住并设提醒：${finalRuleLabel}`, { action: undoCallback });
+        updated.remindAt = schedule.remindAt.toISOString();
+        updated.timeLabel = schedule.timeLabel;
       }
+
+      await changeReminders([{ before: target, after: updated }], '已记住：' + learned.label, {
+        undoable: true,
+        onCommit: () => changeRules(current => previous
+          ? current.map(r => r.id === learned.id ? learned : r) : [learned, ...current]),
+        onUndo: () => changeRules(current => current.flatMap(r => {
+          if (r.id !== learned.id) return r;
+          return previous ? { ...previous, hitCount: Math.max(0, r.hitCount - 1) } : [];
+        })),
+      });
     },
-    [reminders, rules, showToast, timing]
+    [changeReminders, changeRules, reminders, rules, timing]
   );
 
   const addNaturalRule = useCallback(
@@ -581,112 +476,50 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         createdAt: new Date().toISOString(),
       };
 
-      setRules((prev) => {
-        const next = [created, ...prev];
-        saveStoredRules(next);
-        return next;
-      });
+      changeRules(current => [created, ...current]);
       await triggerHaptic('success');
-      showToast(`🧠 新偏好已加入记忆库：${created.label}`);
+      showToast('🧠 新偏好已加入记忆库：' + created.label);
       return created;
     },
-    [showToast]
+    [changeRules, showToast]
   );
 
   const toggleRule = useCallback(async (ruleId: string) => {
-    setRules((prev) => {
-      const next = prev.map((r) =>
-        r.id === ruleId ? { ...r, enabled: !r.enabled } : r
-      );
-      saveStoredRules(next);
-      return next;
-    });
+    changeRules(current => current.map(r =>
+      r.id === ruleId ? { ...r, enabled: !r.enabled } : r
+    ));
     await triggerHaptic('light');
-  }, []);
+  }, [changeRules]);
 
-  const deleteRule = useCallback(
-    async (ruleId: string) => {
-      const prevSnapshot = rules;
-      setRules((prev) => {
-        const next = prev.filter((r) => r.id !== ruleId);
-        saveStoredRules(next);
-        return next;
-      });
-      await triggerHaptic('light');
-      showToast('已删除该条偏好规则', {
-        action: () => {
-          setRules(prevSnapshot);
-          saveStoredRules(prevSnapshot);
-        },
-      });
-    },
-    [rules, showToast]
-  );
+  const deleteRule = useCallback(async (ruleId: string) => {
+    const removed = rules.find(r => r.id === ruleId);
+    if (!removed) return;
+    changeRules(current => current.filter(r => r.id !== ruleId));
+    await triggerHaptic('light');
+    showToast('已删除该条偏好规则', {
+      action: () => changeRules(current => [removed, ...current]),
+    });
+  }, [changeRules, rules, showToast]);
 
-  const completeReminder = useCallback(
-    async (id: string) => {
-      const target = reminders.find((r) => r.id === id);
-      if (!target) return;
-      const prevSnapshot = reminders;
-
-      if (target.notificationId) {
-        await cancelReminderNotification(target.notificationId);
-      }
-
-      // If recurring reminder, automatically roll over to next cycle!
-      if (target.recurrence && target.recurrence !== 'none') {
-        const nextDate = computeNextRecurrenceDate(target.remindAt, target.recurrence);
-        if (nextDate) {
-          const nextTimeLabel = formatFriendlyDateTime(nextDate);
-          const nextItem: ReminderItem = {
-            ...target,
-            remindAt: nextDate.toISOString(),
-            timeLabel: nextTimeLabel,
-            notificationId: undefined,
-          };
-          if (timing.autoSchedulePush) {
-            nextItem.notificationId = await scheduleReminderNotification(nextItem);
-          }
-          setReminders((prev) => {
-            const next = prev.map((r) => (r.id === id ? nextItem : r));
-            saveStoredReminders(next);
-            return next;
-          });
-          await triggerHaptic('success');
-          showToast(`🔁 已完成本次 · 下次已安排在 ${nextTimeLabel}`, {
-            action: () => {
-              setReminders(prevSnapshot);
-              saveStoredReminders(prevSnapshot);
-            },
-          });
-          return;
-        }
-      }
-
-      setReminders((prev) => {
-        const next = prev.map((r) =>
-          r.id === id
-            ? {
-                ...r,
-                status: 'done' as const,
-                notificationId: undefined,
-                completedAt: new Date().toISOString(),
-              }
-            : r
-        );
-        saveStoredReminders(next);
-        return next;
-      });
-      await triggerHaptic('success');
-      showToast('已完成该事项', {
-        action: () => {
-          setReminders(prevSnapshot);
-          saveStoredReminders(prevSnapshot);
-        },
-      });
-    },
-    [reminders, showToast, timing.autoSchedulePush]
-  );
+  const completeReminder = useCallback(async (id: string) => {
+    const target = reminders.find(r => r.id === id);
+    if (!target) return;
+    const monthlyDay = target.recurrence === 'monthly'
+      ? target.monthlyDay ?? getMonthlyDay(target.rawText) ??
+        (target.remindAt ? new Date(target.remindAt).getDate() : undefined)
+      : undefined;
+    const nextDate = computeNextRecurrenceDate(
+      target.remindAt, target.recurrence ?? 'none', new Date(), monthlyDay
+    );
+    const after: ReminderItem = nextDate ? {
+      ...target, monthlyDay,
+      remindAt: nextDate.toISOString(),
+      timeLabel: formatFriendlyDateTime(nextDate),
+    } : { ...target, status: 'done', completedAt: new Date().toISOString() };
+    await changeReminders([{ before: target, after }],
+      nextDate ? '🔁 已打卡，下次为' + after.timeLabel : '已完成该事项',
+      { undoable: true });
+  }, [changeReminders, reminders]);
 
   const restoreReminder = useCallback(
     async (id: string) => {
@@ -716,57 +549,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         remindAt: baseDate.toISOString(),
         timeLabel: formatFriendlyDateTime(baseDate),
       };
-      if (timing.autoSchedulePush) {
-        updated.notificationId = await scheduleReminderNotification(updated);
-      }
-
-      setReminders((prev) => {
-        const next = prev.map((r) => (r.id === id ? updated : r));
-        saveStoredReminders(next);
-        return next;
-      });
-      await triggerHaptic('medium');
-      showToast(`已恢复到待提醒（${updated.timeLabel}）`);
+      await changeReminders([{ before: target, after: updated }], '已恢复到待提醒（' + updated.timeLabel + '）');
     },
-    [reminders, showToast, timing]
+    [changeReminders, reminders, timing]
   );
 
   const snoozeToDate = useCallback(
     async (id: string, targetDate: Date, label?: string) => {
-      const target = reminders.find((r) => r.id === id);
+      const target = reminders.find(r => r.id === id);
       if (!target) return;
-      const prevSnapshot = reminders;
-      if (target.notificationId) {
-        await cancelReminderNotification(target.notificationId);
+      if (targetDate.getTime() <= Math.max(Date.now(), Date.parse(target.remindAt || '') || 0)) {
+        showToast('请选择晚于原提醒和当前时间的日期');
+        return;
       }
-      const updated: ReminderItem = {
-        ...target,
-        status: 'pending',
+      const after: ReminderItem = {
+        ...target, status: 'pending',
         remindAt: targetDate.toISOString(),
         timeLabel: formatFriendlyDateTime(targetDate),
       };
-      if (timing.autoSchedulePush) {
-        updated.notificationId = await scheduleReminderNotification(updated);
-      }
-      setReminders((prev) => {
-        const next = prev.map((r) => (r.id === id ? updated : r));
-        saveStoredReminders(next);
-        return next;
-      });
-      await triggerHaptic('light');
-      showToast(
-        label
-          ? `⏰ 已延后至 ${updated.timeLabel} (${label})`
-          : `⏰ 已延后至 ${updated.timeLabel}`,
-        {
-          action: () => {
-            setReminders(prevSnapshot);
-            saveStoredReminders(prevSnapshot);
-          },
-        }
-      );
+      await changeReminders([{ before: target, after }],
+        '⏰ 已延后至 ' + after.timeLabel + (label ? ' (' + label + ')' : ''), { undoable: true });
     },
-    [reminders, showToast, timing.autoSchedulePush]
+    [changeReminders, reminders, showToast]
   );
 
   const snoozeReminder = useCallback(
@@ -801,9 +605,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     ) => {
       const target = reminders.find((r) => r.id === id);
       if (!target) return;
-      if (target.notificationId) {
-        await cancelReminderNotification(target.notificationId);
-      }
 
       const nextRemindAt =
         patch.remindAt !== undefined ? patch.remindAt : target.remindAt;
@@ -823,64 +624,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         ...patch,
         recurrence: nextRecurrence === 'none' ? undefined : nextRecurrence,
         recurrenceLabel: nextRecurrenceLabel,
+        monthlyDay: nextRecurrence !== 'monthly' ? undefined
+          : target.recurrence === 'monthly' && target.remindAt === nextRemindAt
+            ? target.monthlyDay ?? getMonthlyDay(target.rawText)
+            : nextRemindAt ? new Date(nextRemindAt).getDate() : undefined,
         remindAt: nextRemindAt,
         timeLabel: nextTimeLabel,
       };
-      if (updated.status === 'pending' && timing.autoSchedulePush) {
-        updated.notificationId = await scheduleReminderNotification(updated);
-      }
-
-      setReminders((prev) => {
-        const next = prev.map((r) => (r.id === id ? updated : r));
-        saveStoredReminders(next);
-        return next;
-      });
-      await triggerHaptic('success');
-      showToast('已保存修改');
+      return changeReminders([{ before: target, after: updated }], '已保存修改');
     },
-    [reminders, showToast, timing.autoSchedulePush]
+    [changeReminders, reminders]
   );
 
-  const deleteReminder = useCallback(
-    async (id: string) => {
-      const target = reminders.find((r) => r.id === id);
-      const prevSnapshot = reminders;
-      if (target?.notificationId) {
-        await cancelReminderNotification(target.notificationId);
-      }
-      setReminders((prev) => {
-        const next = prev.filter((r) => r.id !== id);
-        saveStoredReminders(next);
-        return next;
-      });
-      await triggerHaptic('light');
-      showToast('已删除该条记录', {
-        action: () => {
-          setReminders(prevSnapshot);
-          saveStoredReminders(prevSnapshot);
-        },
-      });
-    },
-    [reminders, showToast]
-  );
+  const deleteReminder = useCallback(async (id: string) => {
+    const before = reminders.find(r => r.id === id);
+    if (before) await changeReminders([{ before }], '已删除该条记录', { undoable: true });
+  }, [changeReminders, reminders]);
 
   const clearFilteredNoise = useCallback(async () => {
-    const ignoredCount = reminders.filter((r) => r.status === 'ignored').length;
-    if (ignoredCount === 0) return;
-    const prevSnapshot = reminders;
-    setReminders((prev) => {
-      const next = prev.filter((r) => r.status !== 'ignored');
-      saveStoredReminders(next);
-      return next;
-    });
-    await triggerHaptic('medium');
-    showToast(`已清空 ${ignoredCount} 条被拦截噪音`, {
-      action: () => {
-        setReminders(prevSnapshot);
-        saveStoredReminders(prevSnapshot);
-      },
-    });
-  }, [reminders, showToast]);
+    const ignored = reminders.filter(r => r.status === 'ignored');
+    if (ignored.length) {
+      await changeReminders(ignored.map(before => ({ before })),
+        `已清空 ${ignored.length} 条被拦截噪音`, { undoable: true });
+    }
+  }, [changeReminders, reminders]);
 
   const backupDataNow = useCallback(async () => {
     const payload = {
@@ -900,55 +667,49 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (!target) return;
       const res = await syncToSystemReminderOrCalendar(target);
       if (res.ok) {
-        setReminders((prev) => {
-          const next = prev.map((r) =>
-            r.id === id ? { ...r, syncedToSystem: true } : r
-          );
-          saveStoredReminders(next);
-          return next;
-        });
-        await triggerHaptic('success');
+        await changeReminders([{
+          before: target, after: { ...target, syncedToSystem: true }, keepNotification: true,
+        }], res.message);
       } else {
         await triggerHaptic('warning');
+        showToast(res.message);
       }
-      showToast(res.message);
     },
-    [reminders, showToast]
+    [changeReminders, reminders, showToast]
   );
 
   const selectAIProvider = useCallback(
     async (providerId: AIProviderId) => {
-      const preset = AI_PROVIDER_PRESETS[providerId];
-      const next: AIConfig = {
-        ...aiConfig,
-        providerId,
-        baseUrl: preset.baseUrl || aiConfig.baseUrl,
-        textModel: preset.textModel || aiConfig.textModel,
-        visionModel: preset.visionModel || aiConfig.visionModel,
-      };
+      const next = switchProvider(aiConfig, providerId);
       setAIConfig(next);
-      await saveStoredAIConfig(next);
+      await saveStoredAIConfig(next).catch(() => showToast('服务商配置未能保存'));
       await triggerHaptic('light');
     },
-    [aiConfig]
+    [aiConfig, showToast]
   );
 
   const updateAIConfig = useCallback(
     async (patch: Partial<AIConfig>) => {
       const next = { ...aiConfig, ...patch };
       setAIConfig(next);
-      await saveStoredAIConfig(next);
+      await saveStoredAIConfig(next).catch(() => showToast('模型配置未能保存'));
     },
-    [aiConfig]
+    [aiConfig, showToast]
   );
 
   const saveApiKey = useCallback(
     async (providerId: AIProviderId, key: string) => {
       const trimmed = key.trim();
-      setApiKeys((prev) => ({ ...prev, [providerId]: trimmed }));
-      await saveProviderApiKeyStorage(providerId, trimmed);
+      try {
+        await saveProviderApiKeyStorage(providerId, trimmed);
+      } catch {
+        showToast('密钥存储失败，请重试');
+        return;
+      }
+      setApiKeys(prev => ({ ...prev, [providerId]: trimmed }));
       await triggerHaptic('success');
-      showToast(trimmed ? '密钥已安全保存至本机加密存储' : '已清除该服务商密钥');
+      showToast(!trimmed ? '已清除该服务商密钥' : Platform.OS === 'web'
+        ? '密钥仅在当前页面有效，刷新后清除' : '密钥已保存至本机安全存储');
     },
     [showToast]
   );
@@ -957,15 +718,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     async (patch: Partial<TimingPreferences>) => {
       const next = { ...timing, ...patch };
       setTiming(next);
-      await saveStoredTiming(next);
+      await saveStoredTiming(next).catch(() => showToast('时间偏好未能保存'));
       await triggerHaptic('light');
     },
-    [timing]
+    [showToast, timing]
   );
 
   const value = useMemo<AppContextValue>(
     () => ({
       ready,
+      now,
+      loadFailed,
+      retryLoad,
       reminders,
       rules,
       timing,
@@ -1003,6 +767,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }),
     [
       ready,
+      now,
+      loadFailed,
+      retryLoad,
       reminders,
       rules,
       timing,

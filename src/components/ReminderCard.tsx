@@ -9,6 +9,7 @@ import {
   formatRelativeCountdown,
   getContextualSnoozeOptions,
 } from '@/services/localNlpEngine';
+import { reminderTimeLabel } from '@/services/reminderStore';
 import { copyToClipboard } from '@/services/nativeBridge';
 import type { ReminderItem } from '@/types/models';
 
@@ -20,6 +21,8 @@ export function ReminderCard({ item }: Props) {
   const router = useRouter();
   const {
     timing,
+    now,
+    snoozeReminder,
     palette,
     completeReminder,
     restoreReminder,
@@ -34,12 +37,12 @@ export function ReminderCard({ item }: Props) {
 
   const cat = CATEGORY_META[item.category] || CATEGORY_META.task;
   const countdown =
-    item.status === 'pending' ? formatRelativeCountdown(item.remindAt) : '';
+    item.status === 'pending' ? formatRelativeCountdown(item.remindAt, now) : '';
   const isOverdue = countdown.startsWith('已超时');
 
   const snoozeOptions = useMemo(
-    () => (showSnoozeBar ? getContextualSnoozeOptions(timing) : []),
-    [showSnoozeBar, timing]
+    () => (showSnoozeBar ? getContextualSnoozeOptions(timing, now, item.remindAt) : []),
+    [showSnoozeBar, timing, now, item.remindAt]
   );
 
   const priorityConfig =
@@ -127,8 +130,14 @@ export function ReminderCard({ item }: Props) {
                 styles.chipText,
                 { color: isOverdue ? palette.red : palette.accent },
               ]}>
-              {item.timeLabel} · {countdown}
+              {reminderTimeLabel(item, now)} · {countdown}
             </Text>
+          </View>
+        )}
+
+        {item.status === 'pending' && !item.notificationId && !item.syncedToSystem && (
+          <View style={[styles.chip, { backgroundColor: palette.amberSoft }]}>
+            <Text style={[styles.chipText, { color: palette.amber }]}>未安排系统通知</Text>
           </View>
         )}
 
@@ -210,7 +219,7 @@ export function ReminderCard({ item }: Props) {
             },
           ]}
           numberOfLines={1}>
-          {item.reason}
+          {item.reason.replace(/时间规划「[^」]*」/g, '已识别时间信息')}
         </Text>
       </View>
 
@@ -232,7 +241,11 @@ export function ReminderCard({ item }: Props) {
               <Pressable
                 key={opt.id}
                 onPress={async () => {
-                  await snoozeToDate(item.id, opt.targetDate, opt.label);
+                  if (opt.id === '15m' || opt.id === '1h') {
+                    await snoozeReminder(item.id, opt.id === '15m' ? 15 : 60);
+                  } else {
+                    await snoozeToDate(item.id, opt.targetDate, opt.label);
+                  }
                   setShowSnoozeBar(false);
                 }}
                 style={[

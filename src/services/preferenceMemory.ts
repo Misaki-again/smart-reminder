@@ -80,6 +80,13 @@ export function extractSenderTag(text: string): string | undefined {
   return undefined;
 }
 
+/** Keep authentication messages out of cloud requests, history and backups. */
+export function isLoginOtp(text: string): boolean {
+  if (/登录验证码|注册验证码|动态密码|短信口令|\bOTP\b|verification code|one.time (?:passcode|code)/i.test(text)) return true;
+  const withoutPickupCodes = text.replace(/(?:取件|取餐|核销|取货)(?:验证码|校验码)/g, '');
+  return /验证码|校验码|动态码|安全码/.test(withoutPickupCodes);
+}
+
 /**
  * Evaluate enabled preference rules against a message.
  * User-taught/manual rules take precedence over preset rules;
@@ -97,12 +104,6 @@ export function evaluatePreferenceRules(
   const normalizedText = text.toLowerCase();
   const normalizedSender = (senderTag || '').toLowerCase();
 
-  // Special semantic alias for preset "登录验证码"
-  const isLoginOtp =
-    /验证码/.test(text) &&
-    /(分钟|切勿|泄露|登录|注册|动态密码|身份验证|校验码)/.test(text) &&
-    !/(取件|取餐|核销|取货)/.test(text);
-
   const scored: { rule: PreferenceRule; score: number }[] = [];
 
   for (const rule of enabledRules) {
@@ -117,7 +118,7 @@ export function evaluatePreferenceRules(
         normalizedText.startsWith(`${pat}:`);
     } else if (rule.matchField === 'keyword') {
       if (rule.pattern === '登录验证码') {
-        matched = isLoginOtp;
+        matched = isLoginOtp(text);
       } else {
         matched = normalizedText.includes(pat);
       }

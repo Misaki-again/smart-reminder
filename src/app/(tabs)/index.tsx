@@ -43,6 +43,7 @@ export default function HomeScreen() {
   const router = useRouter();
   const {
     reminders,
+    now,
     rules,
     aiConfig,
     activeApiKey,
@@ -116,7 +117,6 @@ export default function HomeScreen() {
       tomorrow: [],
       upcoming: [],
     };
-    const now = new Date();
     for (const item of filteredReminders) {
       map[getTimelineBucket(item.remindAt, now)].push(item);
     }
@@ -125,7 +125,7 @@ export default function HomeScreen() {
       title: BUCKET_META[key].title,
       items: map[key],
     }));
-  }, [filteredReminders, statusTab]);
+  }, [filteredReminders, now, statusTab]);
 
   const isCloudAIActive =
     aiConfig.providerId !== 'local_only' && activeApiKey.trim().length > 0;
@@ -141,7 +141,7 @@ export default function HomeScreen() {
       });
       if (created.status === 'pending') {
         setStatusTab('pending');
-        showToast(`已设提醒：${created.title}`);
+        showToast(created.notificationId ? '已安排通知：' + created.title : '已保存，未安排系统通知');
       } else {
         setStatusTab('ignored');
         showToast(`已自动过滤：${created.title}`);

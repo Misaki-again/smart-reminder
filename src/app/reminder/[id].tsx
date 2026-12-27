@@ -122,7 +122,7 @@ export default function ReminderDetailModal() {
   };
 
   const handleSave = async () => {
-    await updateReminder(item.id, {
+    const saved = await updateReminder(item.id, {
       title: title.trim() || item.title,
       keyCode: keyCode.trim() || undefined,
       location: location.trim() || undefined,
@@ -132,7 +132,7 @@ export default function ReminderDetailModal() {
       recurrence,
       remindAt,
     });
-    router.back();
+    if (saved) router.back();
   };
 
   const handleSimulateRing = async () => {

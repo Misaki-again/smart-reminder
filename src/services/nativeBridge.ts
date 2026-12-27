@@ -4,7 +4,7 @@ import * as Haptics from 'expo-haptics';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
-import { ReminderItem } from '@/types/models';
+import type { ReminderItem } from '@/types/models';
 
 let notificationHandlerConfigured = false;
 
@@ -197,16 +197,16 @@ export async function syncToSystemReminderOrCalendar(
   // On iOS: write directly to Apple's built-in Reminders app!
   if (Platform.OS === 'ios') {
     try {
-      const remPerm = await Calendar.requestRemindersPermissionsAsync();
+      const remPerm = await Calendar.requestRemindersPermissions();
       if (remPerm.status === 'granted') {
-        const reminderCals = await Calendar.getCalendarsAsync(
+        const reminderCals = await Calendar.getCalendars(
           Calendar.EntityTypes.REMINDER
         );
         const targetCal =
-          reminderCals.find((c) => c.allowsModifications) || reminderCals[0];
+          reminderCals.find((c) => c.allowsModifications);
 
         if (targetCal) {
-          await Calendar.createReminderAsync(targetCal.id, {
+          await targetCal.createReminder({
             title: item.title,
             notes: [
               item.keyCode ? `凭证/关键码：${item.keyCode}` : '',
@@ -228,19 +228,19 @@ export async function syncToSystemReminderOrCalendar(
 
   // Fallback: write to System Calendar
   try {
-    const calPerm = await Calendar.requestCalendarPermissionsAsync();
+    const calPerm = await Calendar.requestCalendarPermissions();
     if (calPerm.status !== 'granted') {
       return {
         ok: false,
         message: '未授予日历/提醒事项权限，请在手机系统设置中开启。',
       };
     }
-    const cals = await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT);
-    const writable = cals.find((c) => c.allowsModifications) || cals[0];
+    const cals = await Calendar.getCalendars(Calendar.EntityTypes.EVENT);
+    const writable = cals.find((c) => c.allowsModifications);
     if (!writable) {
       return { ok: false, message: '未找到可写入的系统日历账户' };
     }
-    await Calendar.createEventAsync(writable.id, {
+    await writable.createEvent({
       title: item.title,
       notes: item.rawText,
       location: item.location,

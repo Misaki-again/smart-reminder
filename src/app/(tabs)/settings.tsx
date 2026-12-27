@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -176,7 +177,7 @@ export default function SettingsScreen() {
               1. 选择识别大脑（隐私离线 / 云端大模型随时切换）
             </Text>
             <Text style={[styles.sectionSub, { color: palette.textMuted }]}>
-              未填密钥时纯本机离线运行，数据绝不出手机；填入任意主流大模型 API Key 即可解锁深度语境理解与截图识图：
+              本地模式离线运行。启用云端后，消息原文、快捷指令输入、截图和偏好规则会发送给所选服务商。识别出的文字验证码会在本机拦截，请勿上传含验证码的截图。
             </Text>
 
             <View style={styles.providerList}>
@@ -267,7 +268,9 @@ export default function SettingsScreen() {
 
                 <Text
                   style={[styles.fieldLabel, { color: palette.textSecondary }]}>
-                  API Key 密钥（iPhone Keychain 本机加密保存）
+                  {Platform.OS === 'web'
+                    ? 'API Key 仅本页有效，刷新或关闭后需重新输入'
+                    : 'API Key 密钥（本机安全存储）'}
                 </Text>
                 <View style={styles.keyRow}>
                   <TextInput
@@ -364,13 +367,14 @@ export default function SettingsScreen() {
                         styles.fieldLabel,
                         { color: palette.textSecondary },
                       ]}>
-                      截图视觉模型（可选）
+                      {currentPreset.supportsVision ? '截图视觉模型（可选）' : '此服务不支持截图'}
                     </Text>
                     <TextInput
+                      editable={currentPreset.supportsVision}
                       value={aiConfig.visionModel}
                       onChangeText={(v) => updateAIConfig({ visionModel: v })}
                       autoCapitalize="none"
-                      placeholder="如 qwen-vl-max"
+                      placeholder={currentPreset.supportsVision ? '如 qwen-vl-max' : '仅支持文字'}
                       placeholderTextColor={palette.textMuted}
                       style={[
                         styles.fieldInput,
@@ -391,7 +395,7 @@ export default function SettingsScreen() {
                     </Text>
                     <Text
                       style={[styles.switchDesc, { color: palette.textMuted }]}>
-                      当云端接口超时时，自动无缝切换至本地引擎，确保重要提醒绝不漏记
+                      云端请求失败时在本地分析文字。截图需要可用的视觉模型。
                     </Text>
                   </View>
                   <Switch

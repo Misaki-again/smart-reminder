@@ -214,3 +214,26 @@ test('file restore previews and cancels, imports only missing records and protec
   await wait('可新增 0 条记录');
   assert.ok(await page.getByRole('button', { name: '确认导入' }).isDisabled());
 });
+
+test('a calendar download preserves the reminder time, multiline notes and location', async t => {
+  const { page, label, click, wait, items } = await openApp(t, '/new');
+  const title = '明天下午三点开会';
+  await label('提醒内容').fill(title);
+  await click('备注、地点和关键码');
+  await label('备注或原文').fill('第一行\n第二行');
+  await label('地点').fill('A, B; C');
+  await click('添加');
+  await label('查看 ' + title).click();
+  await wait('编辑提醒');
+  const download = page.waitForEvent('download');
+  await click('导出日历文件');
+  const file = await download;
+  assert.match(file.suggestedFilename(), /\.ics$/);
+  const ics = await readFile(await file.path(), 'utf8');
+  assert.ok(ics.includes('DTSTART:20261226T070000Z\r\n'));
+  assert.ok(ics.includes('TRIGGER:PT0S\r\n'));
+  assert.ok(ics.includes('DESCRIPTION:第一行\\n第二行\r\n'));
+  assert.ok(ics.includes('LOCATION:A\\, B\\; C\r\n'));
+  await wait('已导出一份独立副本');
+  assert.equal((await items())[0].syncedToSystem, true);
+});

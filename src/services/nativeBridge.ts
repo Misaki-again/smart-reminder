@@ -4,6 +4,8 @@ import * as Haptics from 'expo-haptics';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
+import { calendarFile, calendarNotes } from '@/services/calendarExport';
+import { dayKey } from '@/services/localCalendar';
 import {
   CHANNEL_ID, COMPLETE_ACTION, notificationContent, notificationRepairs,
   REMINDER_CATEGORY, SNOOZE_ACTION,
@@ -195,45 +197,20 @@ export async function sendTestNotification(
   }
 }
 
-function downloadIcsOnWeb(item: ReminderItem): boolean {
+function downloadIcsOnWeb(item: ReminderItem, start: Date): boolean {
   if (typeof document === 'undefined') return false;
-  const start = item.remindAt ? new Date(item.remindAt) : new Date(Date.now() + 3600000);
-  const end = new Date(start.getTime() + 30 * 60000);
-  const fmt = (d: Date) =>
-    d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
-
-  const ics = [
-    'BEGIN:VCALENDAR',
-    'VERSION:2.0',
-    'PRODID:-//SmartRemind//JiXia iOS//CN',
-    'BEGIN:VEVENT',
-    `UID:${item.id}@smartremind.app`,
-    `DTSTAMP:${fmt(new Date())}`,
-    `DTSTART:${fmt(start)}`,
-    `DTEND:${fmt(end)}`,
-    `SUMMARY:${item.title.replace(/\n/g, ' ')}`,
-    `DESCRIPTION:${item.rawText.replace(/\n/g, '\\n')}`,
-    item.location ? `LOCATION:${item.location}` : '',
-    'BEGIN:VALARM',
-    'TRIGGER:-PT5M',
-    'ACTION:DISPLAY',
-    `DESCRIPTION:${item.title}`,
-    'END:VALARM',
-    'END:VEVENT',
-    'END:VCALENDAR',
-  ]
-    .filter(Boolean)
-    .join('\r\n');
-
-  const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+  const blob = new Blob([calendarFile(item, start)], { type: 'text/calendar;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${item.title.slice(0, 12) || 'reminder'}.ics`;
+  a.download = 'Smart-Reminder-' + dayKey(start) + '.ics';
   document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  try {
+    a.click();
+  } finally {
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
   return true;
 }
 
@@ -244,13 +221,16 @@ function downloadIcsOnWeb(item: ReminderItem): boolean {
 export async function syncToSystemReminderOrCalendar(
   item: ReminderItem
 ): Promise<{ ok: boolean; message: string }> {
-  const dueDate = item.remindAt ? new Date(item.remindAt) : new Date(Date.now() + 3600000);
+  const dueDate = new Date(item.remindAt || '');
+  if (!Number.isFinite(dueDate.getTime())) {
+    return { ok: false, message: '请先设置有效的提醒时间' };
+  }
 
   if (Platform.OS === 'web') {
-    const ok = downloadIcsOnWeb(item);
-    return ok
-      ? { ok: true, message: '已导出日历文件 (.ics)，在 iPhone 真机上将直接写入系统「提醒事项」' }
-      : { ok: false, message: '当前环境不支持导出日历' };
+    try {
+      if (downloadIcsOnWeb(item, dueDate)) return { ok: true, message: '已导出本次提醒的日历文件 (.ics)' };
+    } catch {}
+    return { ok: false, message: '日历文件下载失败，请检查浏览器下载权限' };
   }
 
   // On iOS: write directly to Apple's built-in Reminders app!
@@ -267,12 +247,7 @@ export async function syncToSystemReminderOrCalendar(
         if (targetCal) {
           await targetCal.createReminder({
             title: item.title,
-            notes: [
-              item.keyCode ? `凭证/关键码：${item.keyCode}` : '',
-              item.rawText,
-            ]
-              .filter(Boolean)
-              .join('\n'),
+            notes: calendarNotes(item),
             location: item.location,
             dueDate,
             alarms: [{ relativeOffset: 0 }],
@@ -301,11 +276,11 @@ export async function syncToSystemReminderOrCalendar(
     }
     await writable.createEvent({
       title: item.title,
-      notes: item.rawText,
+      notes: calendarNotes(item),
       location: item.location,
       startDate: dueDate,
       endDate: new Date(dueDate.getTime() + 30 * 60000),
-      alarms: [{ relativeOffset: -5 }],
+      alarms: [{ relativeOffset: 0 }],
     });
     return { ok: true, message: '已成功写入手机系统「日历」日程！' };
   } catch (e) {

@@ -179,6 +179,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const processing = useRef(new Set<string>());
+  const exporting = useRef(new Set<string>());
 
   const themeMode: 'light' | 'dark' =
     timing.themePreference === 'system'
@@ -629,15 +630,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const syncReminderToSystem = useCallback(
     async (id: string) => {
       const target = reminders.find((r) => r.id === id);
-      if (!target) return;
-      const res = await syncToSystemReminderOrCalendar(target);
-      if (res.ok) {
-        await changeReminders([{
-          before: target, after: { ...target, syncedToSystem: true }, keepNotification: true,
-        }], res.message);
-      } else {
-        await triggerHaptic('warning');
-        showToast(res.message);
+      if (!target || exporting.current.has(id) || (target.syncedToSystem && Platform.OS !== 'web')) return;
+      exporting.current.add(id);
+      try {
+        const res = await syncToSystemReminderOrCalendar(target);
+        if (res.ok) {
+          const saved = await changeReminders([{
+            before: target, after: { ...target, syncedToSystem: true }, keepNotification: true,
+          }], res.message);
+          if (!saved) showToast('已导出副本，但未能更新导出状态，请勿重复写入');
+        } else {
+          await triggerHaptic('warning');
+          showToast(res.message);
+        }
+      } finally {
+        exporting.current.delete(id);
       }
     },
     [changeReminders, reminders, showToast]

@@ -202,7 +202,7 @@ export function ReminderEditor({ item, day, initialTitle, onClose }: {
               <Text style={hint}>{dirty ? '保存修改后可导出新的时间和内容。'
                 : item.syncedToSystem ? '已导出一份独立副本。之后的更改需在系统中单独更新。'
                 : '导出后会生成独立副本，修改提醒不会自动更新副本。'}</Text>
-              <ActionButton label={Platform.OS === 'web' ? '导出日历文件' : '写入系统提醒事项'}
+              <ActionButton label={Platform.OS === 'web' ? '导出日历文件' : Platform.OS === 'ios' ? '写入系统提醒事项' : '写入系统日历'}
                 variant="secondary" icon="calendar-outline"
                 disabled={dirty || (item.syncedToSystem && Platform.OS !== 'web')}
                 onPress={() => syncReminderToSystem(item.id)} />

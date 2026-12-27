@@ -63,7 +63,7 @@ const { loadStoredReminders, loadStoredRules, saveProviderApiKeyStorage,
 hooks.deregister();
 
 test('iOS uses writable reminder calendar and falls back to an event if unavailable', async () => {
-  const item = { title: '会议', rawText: '明天开会', remindAt: new Date().toISOString() };
+  const item = { title: '会议', rawText: '明天开会', keyCode: 'B203', remindAt: new Date().toISOString() };
   const written = [];
   calendars.reminder = [
     { allowsModifications: false },
@@ -75,6 +75,11 @@ test('iOS uses writable reminder calendar and falls back to an event if unavaila
   calendars.reminder = [];
   assert.equal((await syncToSystemReminderOrCalendar(item)).ok, true);
   assert.equal(written[1].startDate.toISOString(), item.remindAt);
+  for (const copy of written) {
+    assert.equal(copy.alarms[0].relativeOffset, 0);
+    assert.match(copy.notes, /B203/);
+  }
+  assert.equal((await syncToSystemReminderOrCalendar({ ...item, remindAt: null })).ok, false);
   calendars.event = [];
   assert.equal((await syncToSystemReminderOrCalendar(item)).ok, false);
   assert.equal(written.length, 2);

@@ -30,7 +30,7 @@ after(async () => {
 });
 
 async function openApp(t, path = '/', width = 390) {
-  const page = await browser.newPage({ viewport: { width, height: 844 }, locale: 'zh-CN', timeZone: 'Asia/Shanghai' });
+  const page = await browser.newPage({ viewport: { width, height: 844 }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
   const errors = [];
   const external = [];
   page.setDefaultTimeout(35000);
@@ -48,6 +48,7 @@ async function openApp(t, path = '/', width = 390) {
     assert.deepEqual(external, [], 'offline features should not send network requests');
   });
   await page.goto(origin + path);
+  assert.equal(await page.evaluate(() => new Date().getTimezoneOffset()), -480, 'fixtures use UTC+8');
   const text = value => page.getByText(value, { exact: true }).filter({ visible: true }).first();
   const label = value => page.getByLabel(value, { exact: true }).filter({ visible: true }).first();
   const click = value => text(value).click();

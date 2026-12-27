@@ -1,16 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
-import React from 'react';
-import { Platform } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useSmartRemind } from '@/context/AppContext';
 
 export default function TabsLayout() {
-  const { reminders, rules, palette } = useSmartRemind();
+  const { bottom } = useSafeAreaInsets();
+  const { reminders, palette } = useSmartRemind();
   const pendingCount = reminders.filter((r) => r.status === 'pending').length;
-  const userLearnedCount = rules.filter(
-    (r) => r.enabled && r.origin !== 'preset'
-  ).length;
 
   return (
     <Tabs
@@ -21,9 +18,9 @@ export default function TabsLayout() {
         tabBarStyle: {
           backgroundColor: palette.tabBarBg,
           borderTopColor: palette.border,
-          height: Platform.OS === 'ios' ? 84 : 64,
+          height: 56 + Math.max(bottom, 8),
           paddingTop: 6,
-          paddingBottom: Platform.OS === 'ios' ? 24 : 8,
+          paddingBottom: Math.max(bottom, 8),
         },
         tabBarLabelStyle: {
           fontSize: 11,
@@ -36,7 +33,7 @@ export default function TabsLayout() {
           title: '提醒',
           tabBarBadge: pendingCount > 0 ? pendingCount : undefined,
           tabBarBadgeStyle: {
-            backgroundColor: palette.accent,
+            backgroundColor: '#305BE0',
             fontSize: 10,
             fontWeight: '700',
           },
@@ -55,7 +52,7 @@ export default function TabsLayout() {
           title: '智能捕获',
           tabBarIcon: ({ color, focused }) => (
             <Ionicons
-              name={focused ? 'add-circle' : 'add-circle-outline'}
+              name={focused ? 'scan-circle' : 'scan-circle-outline'}
               size={24}
               color={typeof color === 'string' ? color : palette.accent}
             />
@@ -66,12 +63,6 @@ export default function TabsLayout() {
         name="memory"
         options={{
           title: '偏好记忆',
-          tabBarBadge: userLearnedCount > 0 ? userLearnedCount : undefined,
-          tabBarBadgeStyle: {
-            backgroundColor: '#7C3AED',
-            fontSize: 10,
-            fontWeight: '700',
-          },
           tabBarIcon: ({ color, focused }) => (
             <Ionicons
               name={focused ? 'sparkles' : 'sparkles-outline'}
@@ -84,7 +75,7 @@ export default function TabsLayout() {
       <Tabs.Screen
         name="settings"
         options={{
-          title: 'AI 与上架',
+          title: '设置',
           tabBarIcon: ({ color, focused }) => (
             <Ionicons
               name={focused ? 'settings' : 'settings-outline'}

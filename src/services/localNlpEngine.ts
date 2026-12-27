@@ -12,24 +12,11 @@ import {
   DEFAULT_TIMING_PREFERENCES,
   evaluatePreferenceRules,
   extractSenderTag,
+  isLoginOtp,
 } from '@/services/preferenceMemory';
 
-const CN_NUM_MAP: Record<string, number> = {
-  零: 0,
-  一: 1,
-  二: 2,
-  两: 2,
-  三: 3,
-  四: 4,
-  五: 5,
-  六: 6,
-  七: 7,
-  八: 8,
-  九: 9,
-  十: 10,
-  十一: 11,
-  十二: 12,
-};
+import { clockTime, dayDistance, dayLabel } from '@/services/localCalendar';
+import { clockParts, hasTimeCue, MONTH_DATE, relativeTime } from '@/services/timeExpressions';
 
 const WEEKDAY_MAP: Record<string, number> = {
   日: 0,
@@ -50,27 +37,8 @@ export const RECURRENCE_LABELS: Record<RecurrenceFrequency, string> = {
   monthly: '每月重复',
 };
 
-function parseCnOrDigitHour(raw: string): number | null {
-  if (/^\d+$/.test(raw)) return parseInt(raw, 10);
-  if (raw in CN_NUM_MAP) return CN_NUM_MAP[raw];
-  return null;
-}
-
 export function formatFriendlyDateTime(target: Date, now: Date = new Date()): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const hhmm = `${pad(target.getHours())}:${pad(target.getMinutes())}`;
-
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const startOfTarget = new Date(target.getFullYear(), target.getMonth(), target.getDate());
-  const diffDays = Math.round(
-    (startOfTarget.getTime() - startOfToday.getTime()) / (24 * 60 * 60 * 1000)
-  );
-
-  if (diffDays === 0) return `今天 ${hhmm}`;
-  if (diffDays === 1) return `明天 ${hhmm}`;
-  if (diffDays === 2) return `后天 ${hhmm}`;
-  if (diffDays === -1) return `昨天 ${hhmm}`;
-  return `${target.getMonth() + 1}月${target.getDate()}日 ${hhmm}`;
+  return dayLabel(target, now) + ' ' + clockTime(target);
 }
 
 export function formatRelativeCountdown(remindAtIso: string | null, now: Date = new Date()): string {
@@ -112,15 +80,7 @@ export function getTimelineBucket(
   // Overdue or due within 2 hours -> "soon"
   if (diffMs <= 2 * 60 * 60 * 1000) return 'soon';
 
-  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const startOfTarget = new Date(
-    target.getFullYear(),
-    target.getMonth(),
-    target.getDate()
-  );
-  const diffDays = Math.round(
-    (startOfTarget.getTime() - startOfToday.getTime()) / (24 * 60 * 60 * 1000)
-  );
+  const diffDays = dayDistance(now, target);
 
   if (diffDays <= 0) return 'today';
   if (diffDays === 1) return 'tomorrow';
@@ -135,18 +95,20 @@ export interface ContextualSnoozeOption {
 
 export function getContextualSnoozeOptions(
   timing: TimingPreferences = DEFAULT_TIMING_PREFERENCES,
-  now: Date = new Date()
+  now: Date = new Date(),
+  remindAt?: string | null
 ): ContextualSnoozeOption[] {
+  const base = Math.max(now.getTime(), Date.parse(remindAt || '') || 0);
   const options: ContextualSnoozeOption[] = [
     {
       id: '15m',
       label: '+15分钟',
-      targetDate: new Date(now.getTime() + 15 * 60000),
+      targetDate: new Date(base + 15 * 60000),
     },
     {
       id: '1h',
       label: '+1小时',
-      targetDate: new Date(now.getTime() + 60 * 60000),
+      targetDate: new Date(base + 60 * 60000),
     },
   ];
 
@@ -172,7 +134,7 @@ export function getContextualSnoozeOptions(
     targetDate: tomorrowMorning,
   });
 
-  return options;
+  return options.filter(option => option.targetDate.getTime() > base);
 }
 
 /**
@@ -182,7 +144,7 @@ export function detectRecurrence(text: string): {
   recurrence: RecurrenceFrequency;
   recurrenceLabel?: string;
 } {
-  if (/(每个工作日|工作日每天|周一到周五|周一至周五)/.test(text)) {
+  if (/(每个?工作日|工作日每天|周一到周五|周一至周五)/.test(text)) {
     return { recurrence: 'weekdays', recurrenceLabel: '每个工作日' };
   }
   if (/(每天|每日|每晚|每早|天天)/.test(text)) {
@@ -198,11 +160,12 @@ export function detectRecurrence(text: string): {
   if (/(每周|每星期)/.test(text)) {
     return { recurrence: 'weekly', recurrenceLabel: '每周重复' };
   }
-  const monthlyDayMatch = text.match(/每月\s*(\d{1,2})\s*[日号]/);
-  if (monthlyDayMatch) {
+  const monthlyDay = getMonthlyDay(text);
+  if (/每个?月底/.test(text)) return { recurrence: 'monthly', recurrenceLabel: '每月底' };
+  if (monthlyDay) {
     return {
       recurrence: 'monthly',
-      recurrenceLabel: `每月${monthlyDayMatch[1]}日`,
+      recurrenceLabel: `每月${monthlyDay}日`,
     };
   }
   if (/(每月|每个月|每月底)/.test(text)) {
@@ -211,40 +174,41 @@ export function detectRecurrence(text: string): {
   return { recurrence: 'none' };
 }
 
-/**
- * Compute the next occurrence date when completing a recurring reminder.
- */
+export function getMonthlyDay(text: string): number | undefined {
+  if (/每个?月底/.test(text)) return 31;
+  const day = Number(text.match(/每个?月\s*(\d{1,2})\s*[日号]/)?.[1]);
+  return day >= 1 && day <= 31 ? day : undefined;
+}
+
+function setMonthlyDay(date: Date, month: number, requestedDay: number) {
+  const lastDay = new Date(date.getFullYear(), month + 1, 0).getDate();
+  date.setMonth(month, Math.min(requestedDay, lastDay));
+}
+
+function skipWeekend(date: Date) {
+  if (date.getDay() === 6) date.setDate(date.getDate() + 2);
+  if (date.getDay() === 0) date.setDate(date.getDate() + 1);
+}
+
 export function computeNextRecurrenceDate(
   currentIso: string | null,
   recurrence: RecurrenceFrequency,
-  now: Date = new Date()
+  now: Date = new Date(),
+  monthlyDay?: number
 ): Date | null {
   if (recurrence === 'none') return null;
-  const base = currentIso ? new Date(currentIso) : new Date(now);
-  const next = Number.isNaN(base.getTime()) ? new Date(now) : new Date(base);
-
-  const stepOnce = (d: Date) => {
-    if (recurrence === 'daily') {
-      d.setDate(d.getDate() + 1);
-    } else if (recurrence === 'weekdays') {
-      do {
-        d.setDate(d.getDate() + 1);
-      } while (d.getDay() === 0 || d.getDay() === 6);
-    } else if (recurrence === 'weekly') {
-      d.setDate(d.getDate() + 7);
-    } else if (recurrence === 'monthly') {
-      d.setMonth(d.getMonth() + 1);
+  const next = currentIso ? new Date(currentIso) : new Date(now);
+  if (!Number.isFinite(next.getTime())) return null;
+  const day = monthlyDay && monthlyDay >= 1 && monthlyDay <= 31 ? monthlyDay : next.getDate();
+  do {
+    if (recurrence === 'monthly') {
+      setMonthlyDay(next, next.getMonth() + 1, day);
+    } else {
+      next.setDate(next.getDate() + (recurrence === 'weekly' ? 7 : 1));
+      if (recurrence === 'weekdays') skipWeekend(next);
     }
-  };
-
-  stepOnce(next);
-  // Ensure next occurrence is always in the future relative to `now`
-  let guard = 0;
-  while (next.getTime() <= now.getTime() && guard < 366) {
-    stepOnce(next);
-    guard += 1;
-  }
-  return next;
+  } while (next.getTime() <= now.getTime());
+  return Number.isFinite(next.getTime()) ? next : null;
 }
 
 /**
@@ -257,21 +221,21 @@ export function splitBatchMessages(rawBlock: string): string[] {
 
   // Split on blank lines first; if single paragraph with multiple lines, split per non-empty line
   const byBlank = normalized
-    .split(/\n{2,}/)
+    .split(/\n[ \t]*\n+/)
     .map((s) => s.trim())
-    .filter((s) => s.length >= 3);
+    .filter(Boolean);
 
   if (byBlank.length > 1) return byBlank;
 
   const byLine = normalized
     .split('\n')
     .map((s) => s.trim())
-    .filter((s) => s.length >= 3);
+    .filter(Boolean);
 
   return byLine.length > 1 ? byLine : [normalized];
 }
 
-function detectCategory(text: string): ReminderCategory {
+export function detectCategory(text: string): ReminderCategory {
   if (/(取件码|提取码|包裹|快递|驿站|丰巢|快件|取货码|取餐码)/.test(text)) {
     return 'parcel';
   }
@@ -287,12 +251,12 @@ function detectCategory(text: string): ReminderCategory {
   return 'task';
 }
 
-function extractKeyCodeAndLocation(text: string): { keyCode?: string; location?: string } {
+export function extractKeyCodeAndLocation(text: string): { keyCode?: string; location?: string } {
   let keyCode: string | undefined;
   let location: string | undefined;
 
   const codeMatch = text.match(
-    /(?:取件码|提取码|核销码|取餐码|取货码|预约号)[：:\s为是]*([A-Za-z0-9][A-Za-z0-9\-]{2,15})/
+    /(?:取件码|提取码|核销码|取餐码|取货码|预约号)[：:\s为是]*([A-Za-z0-9][A-Za-z0-9-]{2,15})/
   );
   if (codeMatch) {
     keyCode = codeMatch[1];
@@ -338,47 +302,39 @@ export function resolveChineseSchedule(
   timing: TimingPreferences = DEFAULT_TIMING_PREFERENCES,
   now: Date = new Date()
 ): { remindAt: Date; timeLabel: string } {
-  // 1. Relative offset: "30分钟后", "2小时后", "3天后"
-  const relMatch = text.match(/(\d+|半)\s*(分钟|小时|天)后/);
-  if (relMatch) {
-    const rawNum = relMatch[1] === '半' ? 0.5 : parseInt(relMatch[1], 10);
-    const unit = relMatch[2];
-    const ms =
-      unit === '分钟'
-        ? rawNum * 60000
-        : unit === '小时'
-        ? rawNum * 3600000
-        : rawNum * 86400000;
-    const target = new Date(now.getTime() + ms);
+  const relative = relativeTime(text, now);
+  const clock = clockParts(text);
+  const relativeDay = relative?.calendarDays && (clock || /凌晨|早上|上午|中午|下午|晚上|傍晚/.test(text));
+  if (relative && !relativeDay) {
     return {
-      remindAt: target,
-      timeLabel: formatFriendlyDateTime(target, now),
+      remindAt: relative.date,
+      timeLabel: formatFriendlyDateTime(relative.date, now),
     };
   }
 
   const base = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
   let hasExplicitDay = false;
 
+  const { recurrence } = detectRecurrence(text);
+  let weekAnchor = false;
   // 2. Explicit Monthly Day: "每月25号"
-  const monthlyDayMatch = text.match(/每月\s*(\d{1,2})\s*[日号]/);
-  const mdMatch = text.match(/(\d{1,2})月(\d{1,2})[日号]/);
+  const monthlyDay = getMonthlyDay(text);
+  const mdMatch = text.match(MONTH_DATE);
 
-  if (mdMatch) {
-    const month = parseInt(mdMatch[1], 10) - 1;
-    const day = parseInt(mdMatch[2], 10);
-    let year = now.getFullYear();
-    const candidate = new Date(year, month, day);
-    if (candidate.getTime() < base.getTime() - 86400000 * 30) {
-      year += 1;
-    }
+  if (relative && relativeDay) {
+    base.setFullYear(relative.date.getFullYear(), relative.date.getMonth(), relative.date.getDate());
+    hasExplicitDay = true;
+  } else if (mdMatch) {
+    const month = Number(mdMatch[2]) - 1;
+    const day = Number(mdMatch[3]);
+    let year = mdMatch[1] ? Number(mdMatch[1]) : now.getFullYear();
+    if (!mdMatch[1] && new Date(year, month, day) < base) year += 1;
     base.setFullYear(year, month, day);
     hasExplicitDay = true;
-  } else if (monthlyDayMatch) {
-    const dayNum = Math.min(28, Math.max(1, parseInt(monthlyDayMatch[1], 10)));
-    base.setDate(dayNum);
-    if (base.getTime() < new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) {
-      base.setMonth(base.getMonth() + 1);
-    }
+  } else if (monthlyDay) {
+    setMonthlyDay(base, base.getMonth(), monthlyDay);
+    hasExplicitDay = true;
+  } else if (recurrence === 'weekdays' && /周一[到至]周五/.test(text)) {
     hasExplicitDay = true;
   } else if (/大后天/.test(text)) {
     base.setDate(base.getDate() + 3);
@@ -392,20 +348,16 @@ export function resolveChineseSchedule(
   } else if (/(今天|今晚|今日|今早)/.test(text)) {
     hasExplicitDay = true;
   } else {
-    const weekMatch = text.match(/(下周|本周|这周|每周|每星期|周|星期)([一二三四五六日天])/);
+    const weekMatch = text.match(/(下|本|这|每)?(?:周|星期)([一二三四五六日天])/);
     if (weekMatch) {
-      const prefix = weekMatch[1];
-      const targetDow = WEEKDAY_MAP[weekMatch[2]];
-      const currentDow = now.getDay();
-      let delta = targetDow - currentDow;
-      if (prefix === '下周') {
-        const daysToNextMonday = ((8 - (currentDow === 0 ? 7 : currentDow)) % 7) || 7;
-        const offsetFromMonday = targetDow === 0 ? 6 : targetDow - 1;
-        delta = daysToNextMonday + offsetFromMonday;
-      } else if (delta < 0 || (delta === 0 && /前/.test(text) === false)) {
-        if (delta <= 0) delta += 7;
-      }
-      base.setDate(base.getDate() + delta);
+      const [, prefix, weekday] = weekMatch;
+      // Monday is the first day. “本周” names a fixed week, even on Sunday.
+      const target = WEEKDAY_MAP[weekday] || 7;
+      const current = now.getDay() || 7;
+      weekAnchor = !prefix || prefix === '每';
+      const delta = target - current;
+      const offset = prefix === '下' || (weekAnchor && delta < 0) ? 7 : 0;
+      base.setDate(base.getDate() + delta + offset);
       hasExplicitDay = true;
     } else if (/月底/.test(text)) {
       const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0);
@@ -414,27 +366,36 @@ export function resolveChineseSchedule(
     }
   }
 
-  // 3. Closing time urgency for parcels
-  const closingMatch = text.match(/(\d{1,2})[:：点](\d{0,2})\s*(?:关门|打烊|下班|结束营业)/);
-  if (closingMatch && category === 'parcel') {
-    const closeH = parseInt(closingMatch[1], 10);
-    const closeM = closingMatch[2] ? parseInt(closingMatch[2], 10) : 0;
-    const closeTime = new Date(base);
-    closeTime.setHours(closeH, closeM, 0, 0);
-    const preferred = new Date(base);
-    preferred.setHours(timing.parcelDefaultHour, timing.parcelDefaultMinute, 0, 0);
-    const ninetyBefore = new Date(closeTime.getTime() - 90 * 60000);
-    let chosen = preferred.getTime() < ninetyBefore.getTime() ? preferred : ninetyBefore;
-    if (chosen.getTime() <= now.getTime()) {
-      if (closeTime.getTime() > now.getTime() + 15 * 60000) {
-        chosen = new Date(now.getTime() + 10 * 60000);
-      } else {
-        chosen = new Date(base);
-        chosen.setDate(chosen.getDate() + 1);
-        chosen.setHours(10, 0, 0, 0);
-      }
+  // Compare full local times before advancing a cycle, including today's weekday.
+  function firstOccurrence(date: Date): Date {
+    if (recurrence === 'weekdays') skipWeekend(date);
+    if (date > now) return date;
+    const cycle = weekAnchor ? 'weekly' : recurrence;
+    return computeNextRecurrenceDate(date.toISOString(), cycle, now, monthlyDay) ?? date;
+  }
+
+  // Match the clock next to “关门”, even if the message also gives an opening time.
+  const closing = category === 'parcel' && clockParts(text, true);
+  if (closing) {
+    const localClose = new Date(base);
+    localClose.setHours(closing.hour, closing.minute, 0, 0);
+    const closeTime = firstOccurrence(localClose);
+    const closed = closeTime <= now;
+    if (closed && hasExplicitDay) {
+      return { remindAt: closeTime, timeLabel: formatFriendlyDateTime(closeTime, now) + ' (已关门)' };
     }
-    const finalDate = applyQuietHours(chosen, priority, timing, now);
+    if (closed) closeTime.setDate(closeTime.getDate() + 1);
+    const preferred = new Date(closeTime);
+    preferred.setHours(closed ? 10 : timing.parcelDefaultHour, closed ? 0 : timing.parcelDefaultMinute, 0, 0);
+    const latest = closeTime.getTime() - 90 * 60000;
+    let chosen = new Date(Math.min(preferred.getTime(), latest));
+    if (chosen <= now) {
+      const remaining = closeTime.getTime() - now.getTime();
+      const delay = remaining > 15 * 60000 ? 10 * 60000 : Math.min(60000, remaining / 2);
+      chosen = new Date(now.getTime() + delay);
+    }
+    const quiet = applyQuietHours(chosen, priority, timing, now);
+    const finalDate = quiet < closeTime ? quiet : chosen;
     return {
       remindAt: finalDate,
       timeLabel: `${formatFriendlyDateTime(finalDate, now)} (关门前取件)`,
@@ -442,70 +403,38 @@ export function resolveChineseSchedule(
   }
 
   // 4. Explicit clock time
-  const clockMatch = text.match(
-    /(凌晨|早上|上午|中午|下午|傍晚|晚上|今晚|明早|明晚|每早|每晚)?\s*(\d{1,2}|[一二两三四五六七八九十]{1,2})\s*(?:[:：](\d{2})|[点时](?:(\d{1,2})分?|(半|一刻|三刻))?)/
-  );
+  if (clock) {
+    const { hour, minute } = clock;
+    let eventDate = new Date(base);
+    eventDate.setHours(hour, minute, 0, 0);
 
-  if (clockMatch) {
-    const period = clockMatch[1] || '';
-    const parsedH = parseCnOrDigitHour(clockMatch[2]);
-    if (parsedH !== null && parsedH <= 24) {
-      let hour = parsedH;
-      let minute = 0;
-      if (clockMatch[3]) {
-        minute = parseInt(clockMatch[3], 10);
-      } else if (clockMatch[4]) {
-        minute = parseInt(clockMatch[4], 10);
-      } else if (clockMatch[5] === '半') {
-        minute = 30;
-      } else if (clockMatch[5] === '一刻') {
-        minute = 15;
-      } else if (clockMatch[5] === '三刻') {
-        minute = 45;
-      }
-
-      if (/(下午|傍晚|晚上|今晚|明晚|每晚)/.test(period) && hour < 12) {
-        hour += 12;
-      } else if (/中午/.test(period) && hour < 11) {
-        hour += 12;
-      } else if (
-        !period &&
-        hour >= 1 &&
-        hour <= 6 &&
-        /(开会|吃饭|聚餐|下班|电影|直播|周报)/.test(text)
-      ) {
-        hour += 12;
-      }
-
-      const eventDate = new Date(base);
-      eventDate.setHours(hour, minute, 0, 0);
-
-      if (!hasExplicitDay && eventDate.getTime() <= now.getTime()) {
-        eventDate.setDate(eventDate.getDate() + 1);
-      }
-
-      let leadMin = 0;
-      if (category === 'travel') {
-        leadMin = /(航班|飞机|登机|航站楼|值机)/.test(text) ? 150 : 75;
-      } else if (category === 'schedule' && !/(周报|吃药|维生素)/.test(text)) {
-        leadMin = timing.meetingLeadMinutes;
-      }
-
-      let remindDate = new Date(eventDate.getTime() - leadMin * 60000);
-      if (remindDate.getTime() <= now.getTime() && eventDate.getTime() > now.getTime()) {
-        remindDate = new Date(now.getTime() + 3 * 60000);
-      }
-
-      const suffix =
-        leadMin > 0 && remindDate.getTime() < eventDate.getTime()
-          ? ` (提前${leadMin >= 60 ? `${Math.round((leadMin / 60) * 10) / 10}小时` : `${leadMin}分钟`})`
-          : '';
-
-      return {
-        remindAt: remindDate,
-        timeLabel: `${formatFriendlyDateTime(remindDate, now)}${suffix}`,
-      };
+    eventDate = firstOccurrence(eventDate);
+    if (!hasExplicitDay && eventDate.getTime() <= now.getTime()) {
+      eventDate.setDate(eventDate.getDate() + 1);
     }
+
+    let leadMin = 0;
+    if (category === 'travel') {
+      leadMin = /(航班|飞机|登机|航站楼|值机)/.test(text) ? 150 : 75;
+    } else if (category === 'schedule' && !/(周报|吃药|维生素)/.test(text)) {
+      leadMin = timing.meetingLeadMinutes;
+    }
+
+    let remindDate = new Date(eventDate.getTime() - leadMin * 60000);
+    if (remindDate.getTime() <= now.getTime() && eventDate.getTime() > now.getTime()) {
+      remindDate = new Date(Math.min(eventDate.getTime(), now.getTime() + 3 * 60000));
+    }
+
+    const actualLead = Math.floor((eventDate.getTime() - remindDate.getTime()) / 60000);
+    const suffix =
+      actualLead > 0
+        ? ` (提前${actualLead % 60 === 0 ? `${actualLead / 60}小时` : `${actualLead}分钟`})`
+        : '';
+
+    return {
+      remindAt: remindDate,
+      timeLabel: `${formatFriendlyDateTime(remindDate, now)}${suffix}`,
+    };
   }
 
   // 5. Day anchor without specific clock time
@@ -535,7 +464,8 @@ export function resolveChineseSchedule(
     }
   }
 
-  const adjusted = applyQuietHours(fallback, priority, timing, now);
+  const first = firstOccurrence(fallback);
+  const adjusted = dayDistance(now, first) < 0 ? first : applyQuietHours(first, priority, timing, now);
   return {
     remindAt: adjusted,
     timeLabel: formatFriendlyDateTime(adjusted, now),
@@ -565,12 +495,12 @@ export function buildSmartTitle(
   }
 
   const stripped = text
-    .replace(/^[【\[][^】\]]+[】\]]\s*/, '')
-    .replace(/^[\u4e00-\u9fa5A-Za-z0-9_\-]{2,8}[：:]\s*/, '')
+    .replace(/^[【[][^】\]]+[】\]]\s*/, '')
+    .replace(/^[\u4e00-\u9fa5A-Za-z0-9_-]{2,8}[：:](?!\d{2}(?!\d))\s*/, '')
     .replace(/[。！!？?]+$/, '')
     .trim();
 
-  return stripped.length > 24 ? `${stripped.slice(0, 24)}…` : stripped || '重要待办提醒';
+  return stripped.length > 24 ? `${stripped.slice(0, 24)}…` : stripped || '待办提醒';
 }
 
 /**
@@ -591,6 +521,14 @@ export function analyzeWithLocalEngine(
   // 1. Check User Preference Memory first
   const matchedRule = evaluatePreferenceRules(text, senderTag, category, rules);
 
+  if (isLoginOtp(text)) {
+    return {
+      keep: false, redactInput: true, title: '一次性验证码', category: 'noise', priority: 'normal',
+      remindAt: null, timeLabel: '即时失效', recurrence: 'none',
+      reason: '验证码已在本机过滤，未保留原文', confidence: 0.99, engine: 'local',
+      matchedRuleId: matchedRule?.action === 'always_ignore' ? matchedRule.id : undefined,
+    };
+  }
   if (matchedRule && matchedRule.action === 'always_ignore') {
     return {
       keep: false,
@@ -608,28 +546,6 @@ export function analyzeWithLocalEngine(
       engine: 'local',
       matchedRuleId: matchedRule.id,
       matchedRuleSummary: matchedRule.label,
-    };
-  }
-
-  // 2. Transient login OTP check
-  const isLoginOtp =
-    /验证码/.test(text) &&
-    /(分钟|切勿|泄露|登录|注册|动态密码|身份验证|校验码)/.test(text) &&
-    !/(取件|取餐|核销|取货)/.test(text);
-
-  if (isLoginOtp && !matchedRule) {
-    return {
-      keep: false,
-      title: '一次性登录验证码',
-      senderTag,
-      category: 'noise',
-      priority: 'normal',
-      remindAt: null,
-      timeLabel: '即时失效',
-      recurrence: 'none',
-      reason: '识别为短期登录验证码，几分钟后失效，无需加入提醒列表',
-      confidence: 0.95,
-      engine: 'local',
     };
   }
 
@@ -657,10 +573,7 @@ export function analyzeWithLocalEngine(
   }
 
   // 4. Actionability & casual chatter check
-  const hasTimeCue =
-    /(今天|今晚|明天|明早|明晚|后天|大后天|周[一二三四五六日天]|星期[一二三四五六日天]|每天|每日|每周|每月|\d{1,2}月\d{1,2}[日号]|\d{1,2}[:：点]\d{0,2}|\d+\s*(?:分钟|小时|天)后|月底)/.test(
-      text
-    );
+  const timed = hasTimeCue(text);
   const hasActionVerb =
     /(取件|快递|包裹|驿站|开会|会议|记得|别忘|不要忘|截止|提交|汇报|发给|带上|买|交|缴费|还款|房贷|账单|房租|高铁|航班|检票|预约|挂号|体检|面试|聚餐|吃饭|电影|抢票|生日|续费|到期|停水|停电|报销|周报|吃药|维生素|打卡)/.test(
       text
@@ -670,7 +583,7 @@ export function analyzeWithLocalEngine(
   if (
     !matchedRule &&
     !hasActionVerb &&
-    !hasTimeCue &&
+    !timed &&
     !keyCode &&
     recurrence === 'none' &&
     (isCasual || text.length < 12)
@@ -711,7 +624,7 @@ export function analyzeWithLocalEngine(
   const cues: string[] = [];
   if (matchedRule) cues.push(`命中偏好「${matchedRule.label}」`);
   if (recurrenceLabel) cues.push(`周期「${recurrenceLabel}」`);
-  if (hasTimeCue) cues.push(`时间规划「${timeLabel}」`);
+  if (timed) cues.push('已识别时间信息');
   if (keyCode) cues.push(`提取关键码「${keyCode}」`);
   if (location) cues.push(`地点「${location}」`);
   if (cues.length === 0) cues.push('包含需要跟进的行动事项');

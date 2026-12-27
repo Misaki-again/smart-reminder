@@ -15,9 +15,9 @@ export interface AIProviderPreset {
 export const AI_PROVIDER_PRESETS: Record<AIProviderId, AIProviderPreset> = {
   deepseek: {
     id: 'deepseek',
-    name: 'DeepSeek (深度求索)',
-    badge: '中文高性价比',
-    description: '中文语义与时间推理极强，价格极低，适合日常微信/短信智能分析。',
+    name: 'DeepSeek',
+    badge: '文字',
+    description: '适合解析中文消息和时间表达。当前预设仅处理文字。',
     baseUrl: 'https://api.deepseek.com/v1',
     textModel: 'deepseek-chat',
     visionModel: '',
@@ -26,9 +26,9 @@ export const AI_PROVIDER_PRESETS: Record<AIProviderId, AIProviderPreset> = {
   },
   qwen: {
     id: 'qwen',
-    name: '通义千问 Qwen (阿里云百炼)',
-    badge: '支持文字 + 截图识图',
-    description: '同时支持中文文本与聊天截图/海报图片多模态识别，新用户有免费额度。',
+    name: '通义千问 Qwen',
+    badge: '文字和截图',
+    description: '文字和截图可分别指定模型。请核对百炼账户所用的服务区域。',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     textModel: 'qwen-plus',
     visionModel: 'qwen-vl-max',
@@ -38,8 +38,8 @@ export const AI_PROVIDER_PRESETS: Record<AIProviderId, AIProviderPreset> = {
   gemini: {
     id: 'gemini',
     name: 'Google Gemini',
-    badge: '高速多模态',
-    description: '响应极快，原生支持长文本与手机截图视觉解析，提供免费开发者额度。',
+    badge: '文字和截图',
+    description: '通过 Gemini 的 OpenAI 兼容接口处理文字或图片。',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     textModel: 'gemini-2.5-flash',
     visionModel: 'gemini-2.5-flash',
@@ -48,9 +48,9 @@ export const AI_PROVIDER_PRESETS: Record<AIProviderId, AIProviderPreset> = {
   },
   openai: {
     id: 'openai',
-    name: 'OpenAI (GPT-4o)',
-    badge: '通用旗舰',
-    description: '标准 OpenAI 接口，支持高精度结构化提取与多模态图片分析。',
+    name: 'OpenAI',
+    badge: '文字和截图',
+    description: '使用支持聊天补全的模型。识别截图需要模型支持图片输入。',
     baseUrl: 'https://api.openai.com/v1',
     textModel: 'gpt-4o-mini',
     visionModel: 'gpt-4o-mini',
@@ -59,9 +59,9 @@ export const AI_PROVIDER_PRESETS: Record<AIProviderId, AIProviderPreset> = {
   },
   custom: {
     id: 'custom',
-    name: '自定义 OpenAI 兼容接口',
-    badge: '任意中转 / 硅基流动 / 智谱',
-    description: '兼容所有支持 /chat/completions 的服务商（如 SiliconFlow、智谱 GLM、Moonshot 等）。',
+    name: '自定义接口',
+    badge: '兼容模式',
+    description: '需要兼容 OpenAI 的聊天补全接口。请确认地址归属和数据处理方式。',
     baseUrl: 'https://api.siliconflow.cn/v1',
     textModel: 'Qwen/Qwen2.5-72B-Instruct',
     visionModel: 'Qwen/Qwen2.5-VL-72B-Instruct',
@@ -70,9 +70,9 @@ export const AI_PROVIDER_PRESETS: Record<AIProviderId, AIProviderPreset> = {
   },
   local_only: {
     id: 'local_only',
-    name: '本地智能引擎（免密钥离线模式）',
-    badge: '零成本开箱即用',
-    description: '完全在手机本地运行：内置中文日期时间推算、验证码/促销过滤与偏好记忆学习，隐私不出本机。',
+    name: '本机识别',
+    badge: '离线',
+    description: '在设备上识别中文时间、匹配个人偏好并过滤常见验证码和促销信息。无需密钥。',
     baseUrl: '',
     textModel: 'local-nlp-v2',
     visionModel: '',
@@ -83,12 +83,28 @@ export const AI_PROVIDER_PRESETS: Record<AIProviderId, AIProviderPreset> = {
 
 export const DEFAULT_AI_CONFIG: AIConfig = {
   providerId: 'local_only',
-  baseUrl: AI_PROVIDER_PRESETS.deepseek.baseUrl,
-  textModel: AI_PROVIDER_PRESETS.deepseek.textModel,
-  visionModel: AI_PROVIDER_PRESETS.qwen.visionModel,
+  baseUrl: '',
+  textModel: AI_PROVIDER_PRESETS.local_only.textModel,
+  visionModel: '',
   enableFallbackToLocal: true,
   temperature: 0.1,
 };
+
+export function switchProvider(config: AIConfig, providerId: AIProviderId): AIConfig {
+  const { baseUrl, textModel, visionModel } = config;
+  const providerSettings = {
+    ...config.providerSettings,
+    [config.providerId]: { baseUrl, textModel, visionModel },
+  };
+  const preset = AI_PROVIDER_PRESETS[providerId];
+  const chosen = providerSettings[providerId] ?? preset;
+  return {
+    ...config, providerId, providerSettings,
+    baseUrl: chosen.baseUrl,
+    textModel: chosen.textModel,
+    visionModel: preset.supportsVision ? chosen.visionModel : '',
+  };
+}
 
 export const CATEGORY_META: Record<
   ReminderCategory,
@@ -119,7 +135,7 @@ export const CATEGORY_META: Record<
     softBg: '#EDE9FE',
   },
   task: {
-    label: '重要待办',
+    label: '待办',
     icon: 'checkmark-circle-outline',
     color: '#059669',
     softBg: '#D1FAE5',

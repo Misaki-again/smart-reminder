@@ -7,9 +7,10 @@ import {
 } from '@/services/localNlpEngine';
 import {
   applyQuietHours,
-  buildMemoryPromptBlock,
+  buildTimingPrompt,
   evaluatePreferenceRules,
   extractSenderTag,
+  isLoginOtp,
 } from '@/services/preferenceMemory';
 import type {
   AIConfig,
@@ -41,8 +42,35 @@ const VALID_RECURRENCES: RecurrenceFrequency[] = [
   'monthly',
 ];
 
-function normalizeBaseUrl(url: string): string {
-  return url.trim().replace(/\/+$/, '');
+export function normalizeBaseUrl(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url.trim());
+  } catch {
+    throw new Error('请检查服务地址');
+  }
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
+  if ((parsed.protocol !== 'https:' && !(local && parsed.protocol === 'http:')) ||
+      parsed.username || parsed.password || parsed.search || parsed.hash) {
+    throw new Error('请使用不含密钥和查询参数的 HTTPS 服务地址');
+  }
+  return parsed.toString().replace(/\/+$/, '');
+}
+
+async function requestCompletion(endpoint: string, options: RequestInit): Promise<Response> {
+  try {
+    return await fetch(endpoint, options);
+  } catch {
+    // Some runtimes include invalid authorization header values in their exception text.
+    throw new Error(options.signal?.aborted ? '连接超时，请稍后再试' : '无法连接识别服务，请检查地址和网络');
+  }
+}
+
+async function readCompletion(response: Response): Promise<string> {
+  const data = await response.json().catch(() => null);
+  const content = data?.choices?.[0]?.message?.content;
+  if (typeof content !== 'string' || !content.trim()) throw new Error('服务没有返回有效消息');
+  return content;
 }
 
 function extractJsonObject(raw: string): Record<string, unknown> | null {
@@ -69,7 +97,7 @@ function extractJsonObject(raw: string): Record<string, unknown> | null {
 
 /**
  * Call configured OpenAI-compatible LLM (DeepSeek / Qwen / Gemini / OpenAI / Custom)
- * with text or screenshot image, injecting user Preference Memory & current local time.
+ * with text or a screenshot, local time and scheduling preferences.
  * Falls back cleanly to the enhanced local NLP engine when unconfigured or offline.
  */
 export async function analyzeSmartMessage(
@@ -84,12 +112,20 @@ export async function analyzeSmartMessage(
   const trimmedKey = (apiKey || '').trim();
 
   if (aiConfig.providerId === 'local_only' || !trimmedKey || !aiConfig.baseUrl.trim()) {
-    if (hasImage && !input.text.trim()) {
+    if (hasImage) {
       throw new Error(
-        '截图视觉识别需要配置支持识图的 AI 密钥（推荐在「AI 与上架」中选择通义千问 Qwen、Google Gemini 或 GPT-4o）'
+        '截图视觉识别需要配置支持识图的 AI 密钥（推荐在「设置」中选择通义千问 Qwen、Google Gemini 或 GPT-4o）'
       );
     }
     return analyzeWithLocalEngine(input, rules, timing);
+  }
+
+  // Apply personal rules on the device. A cloud classifier need not know unrelated senders or topics.
+  let textRule: PreferenceRule | undefined;
+  if (input.text.trim()) {
+    const local = analyzeWithLocalEngine(input, rules, timing);
+    if (isLoginOtp(input.text) || (!local.keep && local.matchedRuleId)) return local;
+    if (local.matchedRuleId) textRule = rules.find(rule => rule.id === local.matchedRuleId);
   }
 
   const preset = AI_PROVIDER_PRESETS[aiConfig.providerId];
@@ -97,13 +133,13 @@ export async function analyzeSmartMessage(
     ? aiConfig.visionModel.trim() || aiConfig.textModel.trim()
     : aiConfig.textModel.trim();
 
-  if (hasImage && !aiConfig.visionModel.trim() && preset && !preset.supportsVision) {
+  if (hasImage && !preset.supportsVision) {
     throw new Error(
-      `当前选择的「${preset.name}」默认模型不支持图片识别，请在「AI 与上架」中切换到通义千问 Qwen、Gemini 或自定义视觉模型`
+      `当前选择的「${preset.name}」默认模型不支持图片识别，请在「设置」中切换到通义千问 Qwen、Gemini 或自定义视觉模型`
     );
   }
 
-  const memoryBlock = buildMemoryPromptBlock(rules, timing);
+  const timingBlock = buildTimingPrompt(timing);
   const weekNames = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
   const nowDesc = `${now.toISOString()}（本地时间：${now.getFullYear()}年${
     now.getMonth() + 1
@@ -117,7 +153,7 @@ export async function analyzeSmartMessage(
 
 你的任务是分析用户收到的手机通知、聊天消息或截图内容，判断它是否对用户有实际行动价值（需要到时候提醒），还是属于无需提醒的噪音（促销广告、一次性登录验证码、纯闲聊）。
 
-${memoryBlock}
+${timingBlock}
 
 请严格只输出一个合法 JSON 对象（不要输出任何 Markdown 代码块以外的解释），字段定义如下：
 {
@@ -157,8 +193,9 @@ ${memoryBlock}
 
   try {
     const endpoint = `${normalizeBaseUrl(aiConfig.baseUrl)}/chat/completions`;
-    const response = await fetch(endpoint, {
+    const response = await requestCompletion(endpoint, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${trimmedKey}`,
@@ -175,19 +212,22 @@ ${memoryBlock}
     });
 
     if (!response.ok) {
-      const errBody = await response.text().catch(() => '');
-      throw new Error(`AI 接口返回 HTTP ${response.status}: ${errBody.slice(0, 120)}`);
+      throw new Error('AI 请求失败，HTTP ' + response.status + '，请检查密钥和模型设置');
     }
 
-    const data = await response.json();
-    const content: string = data?.choices?.[0]?.message?.content || '';
+    const content = await readCompletion(response);
     const parsed = extractJsonObject(content);
-    if (!parsed) {
+    if (!parsed || typeof parsed.keep !== 'boolean') {
       throw new Error('AI 返回格式无法解析为 JSON');
     }
 
     const effectiveText =
       input.text.trim() || String(parsed.extractedText || parsed.title || '').trim();
+    const privateText = [parsed.extractedText, parsed.title, parsed.keyCode, parsed.reason, parsed.senderTag, parsed.location]
+      .find(value => typeof value === 'string' && isLoginOtp(value));
+    if (typeof privateText === 'string') {
+      return analyzeWithLocalEngine({ text: privateText, now }, rules, timing);
+    }
     const senderTag =
       String(parsed.senderTag || '').trim() || extractSenderTag(effectiveText);
 
@@ -212,9 +252,9 @@ ${memoryBlock}
         ? localRec.recurrenceLabel || RECURRENCE_LABELS[recurrence]
         : undefined;
 
-    const matchedRule = evaluatePreferenceRules(effectiveText, senderTag, category, rules);
+    const matchedRule = textRule ?? evaluatePreferenceRules(effectiveText, senderTag, category, rules);
 
-    let keep = Boolean(parsed.keep);
+    let keep = parsed.keep;
     let reason = String(parsed.reason || 'AI 智能语义分析完成').trim();
 
     if (matchedRule) {
@@ -231,7 +271,7 @@ ${memoryBlock}
     if (keep) {
       const parsedDate = parsed.remindAt ? new Date(String(parsed.remindAt)) : null;
       if (parsedDate && !Number.isNaN(parsedDate.getTime())) {
-        const adjusted = applyQuietHours(parsedDate, priority, timing, now);
+        const adjusted = parsedDate <= now ? parsedDate : applyQuietHours(parsedDate, priority, timing, now);
         remindAtIso = adjusted.toISOString();
         timeLabel = formatFriendlyDateTime(adjusted, now);
       } else {
@@ -291,8 +331,8 @@ export async function testAIConnection(
   if (aiConfig.providerId === 'local_only') {
     return {
       ok: true,
-      latencyMs: 2,
-      message: '当前为纯本机离线智能引擎模式，数据不出手机，零延迟直接可用。',
+      latencyMs: 0,
+      message: '当前使用本机识别，无需连接云端。',
     };
   }
 
@@ -311,8 +351,9 @@ export async function testAIConnection(
 
   try {
     const endpoint = `${normalizeBaseUrl(aiConfig.baseUrl)}/chat/completions`;
-    const res = await fetch(endpoint, {
+    const res = await requestCompletion(endpoint, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${trimmedKey}`,
@@ -328,20 +369,18 @@ export async function testAIConnection(
 
     const latencyMs = Date.now() - start;
     if (!res.ok) {
-      const detail = await res.text().catch(() => '');
       return {
         ok: false,
         latencyMs,
-        message: `HTTP ${res.status}：请检查 API Key、模型名称或账户余额（${detail.slice(0, 80)}）`,
+        message: 'HTTP ' + res.status + '，请检查 API Key、模型名称或账户余额',
       };
     }
 
-    const json = await res.json();
-    const reply = String(json?.choices?.[0]?.message?.content || '').trim();
+    await readCompletion(res);
     return {
       ok: true,
       latencyMs,
-      message: `连接成功（耗时 ${latencyMs}ms）· 模型响应：「${reply.slice(0, 20) || 'OK'}」`,
+      message: '连接成功，用时 ' + latencyMs + ' 毫秒',
     };
   } catch (e) {
     return {

@@ -10,7 +10,7 @@ export type ReminderPriority = 'urgent' | 'high' | 'normal';
 
 export type ReminderStatus = 'pending' | 'ignored' | 'done';
 
-export type AnalysisEngineType = 'llm' | 'local';
+export type AnalysisEngineType = 'llm' | 'local' | 'manual';
 
 export type RecurrenceFrequency =
   | 'none'
@@ -37,6 +37,10 @@ export interface ReminderItem {
   /** Recurring reminder cycle if detected */
   recurrence?: RecurrenceFrequency;
   recurrenceLabel?: string;
+  /** Original day of month, retained across shorter months. */
+  monthlyDay?: number;
+  /** Original due date of this occurrence, kept across temporary snoozes. */
+  recurrenceAnchor?: string;
   /** Pickup code, train/flight code, amount, room number, etc. */
   keyCode?: string;
   location?: string;
@@ -46,7 +50,9 @@ export interface ReminderItem {
   matchedRuleSummary?: string;
   notificationId?: string;
   syncedToSystem?: boolean;
+  /** Older builds stored attachment URIs. New records only retain the source flag. */
   imageUri?: string;
+  fromImage?: boolean;
   confidence: number;
   createdAt: string;
   completedAt?: string;
@@ -84,6 +90,8 @@ export interface TimingPreferences {
   autoDetectClipboard: boolean;
   /** Automatically schedule iOS local notification */
   autoSchedulePush: boolean;
+  /** Only show a generic label in new local notifications. */
+  hideNotificationDetails: boolean;
   /** Light / Dark / System appearance */
   themePreference: ThemePreference;
 }
@@ -101,11 +109,17 @@ export interface AIConfig {
   baseUrl: string;
   textModel: string;
   visionModel: string;
+  providerSettings?: Partial<Record<AIProviderId, {
+    baseUrl: string;
+    textModel: string;
+    visionModel: string;
+  }>>;
   enableFallbackToLocal: boolean;
   temperature: number;
 }
 
 export interface AnalysisResult {
+  redactInput?: boolean;
   keep: boolean;
   title: string;
   senderTag?: string;
@@ -131,11 +145,4 @@ export interface AnalysisInput {
   imageMimeType?: string;
   imageUri?: string;
   now?: Date;
-}
-
-export interface TriageBatchSummary {
-  total: number;
-  kept: number;
-  filtered: number;
-  items: ReminderItem[];
 }

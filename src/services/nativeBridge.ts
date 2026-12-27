@@ -4,13 +4,35 @@ import * as Haptics from 'expo-haptics';
 import * as Notifications from 'expo-notifications';
 import { Platform } from 'react-native';
 
-import { ReminderItem } from '@/types/models';
+import { calendarFile, calendarNotes } from '@/services/calendarExport';
+import { dayKey } from '@/services/localCalendar';
+import {
+  CHANNEL_ID, COMPLETE_ACTION, notificationContent, notificationRepairs,
+  REMINDER_CATEGORY, SNOOZE_ACTION,
+} from '@/services/notificationPlan';
+import type { ReminderItem } from '@/types/models';
 
 let notificationHandlerConfigured = false;
+let notificationSetup: Promise<void> | undefined;
+
+async function registerActions() {
+  if (Platform.OS === 'android') {
+    await Notifications.setNotificationChannelAsync(CHANNEL_ID, {
+      name: '待办提醒', importance: Notifications.AndroidImportance.HIGH, sound: 'default',
+    });
+  }
+  const options = { opensAppToForeground: true, isAuthenticationRequired: true };
+  await Notifications.setNotificationCategoryAsync(REMINDER_CATEGORY, [
+    { identifier: COMPLETE_ACTION, buttonTitle: '完成', options },
+    { identifier: SNOOZE_ACTION, buttonTitle: '延后 15 分钟', options },
+  ]);
+}
 
 export function configureNotificationsOnce(): void {
   if (notificationHandlerConfigured || Platform.OS === 'web') return;
   notificationHandlerConfigured = true;
+  // SDK clients without category support can still schedule a normal notification.
+  notificationSetup = registerActions().catch(() => {});
   try {
     Notifications.setNotificationHandler({
       handleNotification: async () => ({
@@ -21,6 +43,49 @@ export function configureNotificationsOnce(): void {
       }),
     });
   } catch {}
+}
+
+export async function readNotificationPermission() {
+  if (Platform.OS === 'web') return 'web';
+  try {
+    return (await Notifications.getPermissionsAsync()).status;
+  } catch {
+    return 'unavailable';
+  }
+}
+
+export async function getNotificationRepairs(items: ReminderItem[], hideDetails: boolean) {
+  if (Platform.OS === 'web') throw new Error('网页预览不支持手机本地通知');
+  const granted = await ensureNotificationPermission();
+  if (!granted) throw new Error('请先在系统设置中允许通知');
+  const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+  return notificationRepairs(items, scheduled, hideDetails, new Date());
+}
+
+/** Subscribe before reading the cold-start response. A tap may reach both paths. */
+export function listenForReminderResponses(onResponse: (response: Notifications.NotificationResponse, defaultAction: string) => void) {
+  if (Platform.OS === 'web') return;
+  let previous = '';
+  function consume(response: Notifications.NotificationResponse | null) {
+    if (!response) return;
+    const request = response.notification.request;
+    if (typeof request.content.data?.reminderId !== 'string') return;
+    const key = request.identifier + '/' + response.actionIdentifier;
+    if (key === previous) return;
+    previous = key;
+    onResponse(response, Notifications.DEFAULT_ACTION_IDENTIFIER);
+    try {
+      const last = Notifications.getLastNotificationResponse();
+      if (last?.notification.request.identifier === request.identifier && last.actionIdentifier === response.actionIdentifier) {
+        Notifications.clearLastNotificationResponse();
+      }
+    } catch {}
+  }
+  const subscription = Notifications.addNotificationResponseReceivedListener(consume);
+  try {
+    consume(Notifications.getLastNotificationResponse());
+  } catch {}
+  return () => subscription.remove();
 }
 
 export async function ensureNotificationPermission(): Promise<boolean> {
@@ -34,6 +99,8 @@ export async function ensureNotificationPermission(): Promise<boolean> {
   }
 
   try {
+    configureNotificationsOnce();
+    await notificationSetup;
     const existing = await Notifications.getPermissionsAsync();
     if (existing.status === 'granted') return true;
     const requested = await Notifications.requestPermissionsAsync();
@@ -44,7 +111,7 @@ export async function ensureNotificationPermission(): Promise<boolean> {
 }
 
 export async function scheduleReminderNotification(
-  item: ReminderItem
+  item: ReminderItem, hideDetails = false
 ): Promise<string | undefined> {
   if (!item.remindAt || item.status !== 'pending') return undefined;
   const targetDate = new Date(item.remindAt);
@@ -60,21 +127,12 @@ export async function scheduleReminderNotification(
   if (!granted) return undefined;
 
   try {
-    const bodyParts: string[] = [];
-    if (item.keyCode) bodyParts.push(`关键凭证：${item.keyCode}`);
-    if (item.location) bodyParts.push(`地点：${item.location}`);
-    bodyParts.push(item.rawText.slice(0, 80));
-
     const id = await Notifications.scheduleNotificationAsync({
-      content: {
-        title: `⏰ ${item.title}`,
-        body: bodyParts.join(' · '),
-        sound: 'default',
-        data: { reminderId: item.id, keyCode: item.keyCode || '' },
-      },
+      content: notificationContent(item, hideDetails),
       trigger: {
         type: Notifications.SchedulableTriggerInputTypes.DATE,
         date: targetDate,
+        ...(Platform.OS === 'android' ? { channelId: CHANNEL_ID } : {}),
       },
     });
     return id;
@@ -90,31 +148,33 @@ export async function cancelReminderNotification(
   try {
     await Notifications.cancelScheduledNotificationAsync(notificationId);
   } catch {}
+  try {
+    await Notifications.dismissNotificationAsync(notificationId);
+  } catch {}
 }
 
 export async function sendTestNotification(
-  title = '🔔 Smart Reminder · 锁屏提醒测试',
-  body = '智能通知推送正常！当有快递、会议或还款到期时，iPhone 会这样准点提醒你。'
+  title = 'Smart Reminder · 通知测试',
+  body = '收到这条消息，表示当前设备可以显示测试通知。'
 ): Promise<{ ok: boolean; message: string }> {
   if (Platform.OS === 'web') {
-    if (typeof window !== 'undefined' && 'Notification' in window) {
-      const granted = await ensureNotificationPermission();
-      if (granted) {
+    try {
+      if (await ensureNotificationPermission()) {
         new window.Notification(title, { body });
-        return { ok: true, message: '已在浏览器发送桌面系统通知！在 iPhone 真机上将显示为原生锁屏横幅。' };
+        return { ok: true, message: '已发送浏览器测试通知' };
       }
+    } catch {
+      // Some mobile browsers expose the permission API but disallow the constructor.
+      return { ok: false, message: '当前浏览器无法显示桌面通知，请使用手机 App 测试' };
     }
-    return {
-      ok: true,
-      message: '当前为网页预览模式（已触发应用内提醒）。在 iPhone Expo Go 或打包安装后将触发原生锁屏推送。',
-    };
+    return { ok: false, message: '此浏览器未开放通知权限，未发送测试通知' };
   }
 
   const granted = await ensureNotificationPermission();
   if (!granted) {
     return {
       ok: false,
-      message: '未开启通知权限，请在 iPhone「设置 -> 通知」中允许通知。',
+      message: '未开启通知权限，请在设备的系统设置中允许通知。',
     };
   }
 
@@ -127,7 +187,7 @@ export async function sendTestNotification(
         repeats: false,
       },
     });
-    return { ok: true, message: '测试通知已发出，2 秒后将在手机顶部弹出！' };
+    return { ok: true, message: '已安排 2 秒后的测试通知，请检查设备提示' };
   } catch (e) {
     return {
       ok: false,
@@ -136,45 +196,20 @@ export async function sendTestNotification(
   }
 }
 
-function downloadIcsOnWeb(item: ReminderItem): boolean {
+function downloadIcsOnWeb(item: ReminderItem, start: Date): boolean {
   if (typeof document === 'undefined') return false;
-  const start = item.remindAt ? new Date(item.remindAt) : new Date(Date.now() + 3600000);
-  const end = new Date(start.getTime() + 30 * 60000);
-  const fmt = (d: Date) =>
-    d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
-
-  const ics = [
-    'BEGIN:VCALENDAR',
-    'VERSION:2.0',
-    'PRODID:-//SmartRemind//JiXia iOS//CN',
-    'BEGIN:VEVENT',
-    `UID:${item.id}@smartremind.app`,
-    `DTSTAMP:${fmt(new Date())}`,
-    `DTSTART:${fmt(start)}`,
-    `DTEND:${fmt(end)}`,
-    `SUMMARY:${item.title.replace(/\n/g, ' ')}`,
-    `DESCRIPTION:${item.rawText.replace(/\n/g, '\\n')}`,
-    item.location ? `LOCATION:${item.location}` : '',
-    'BEGIN:VALARM',
-    'TRIGGER:-PT5M',
-    'ACTION:DISPLAY',
-    `DESCRIPTION:${item.title}`,
-    'END:VALARM',
-    'END:VEVENT',
-    'END:VCALENDAR',
-  ]
-    .filter(Boolean)
-    .join('\r\n');
-
-  const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
+  const blob = new Blob([calendarFile(item, start)], { type: 'text/calendar;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${item.title.slice(0, 12) || 'reminder'}.ics`;
+  a.download = 'Smart-Reminder-' + dayKey(start) + '.ics';
   document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  try {
+    a.click();
+  } finally {
+    a.remove();
+    URL.revokeObjectURL(url);
+  }
   return true;
 }
 
@@ -185,35 +220,33 @@ function downloadIcsOnWeb(item: ReminderItem): boolean {
 export async function syncToSystemReminderOrCalendar(
   item: ReminderItem
 ): Promise<{ ok: boolean; message: string }> {
-  const dueDate = item.remindAt ? new Date(item.remindAt) : new Date(Date.now() + 3600000);
+  const dueDate = new Date(item.remindAt || '');
+  if (!Number.isFinite(dueDate.getTime())) {
+    return { ok: false, message: '请先设置有效的提醒时间' };
+  }
 
   if (Platform.OS === 'web') {
-    const ok = downloadIcsOnWeb(item);
-    return ok
-      ? { ok: true, message: '已导出日历文件 (.ics)，在 iPhone 真机上将直接写入系统「提醒事项」' }
-      : { ok: false, message: '当前环境不支持导出日历' };
+    try {
+      if (downloadIcsOnWeb(item, dueDate)) return { ok: true, message: '已导出本次提醒的日历文件 (.ics)' };
+    } catch {}
+    return { ok: false, message: '日历文件下载失败，请检查浏览器下载权限' };
   }
 
   // On iOS: write directly to Apple's built-in Reminders app!
   if (Platform.OS === 'ios') {
     try {
-      const remPerm = await Calendar.requestRemindersPermissionsAsync();
+      const remPerm = await Calendar.requestRemindersPermissions();
       if (remPerm.status === 'granted') {
-        const reminderCals = await Calendar.getCalendarsAsync(
+        const reminderCals = await Calendar.getCalendars(
           Calendar.EntityTypes.REMINDER
         );
         const targetCal =
-          reminderCals.find((c) => c.allowsModifications) || reminderCals[0];
+          reminderCals.find((c) => c.allowsModifications);
 
         if (targetCal) {
-          await Calendar.createReminderAsync(targetCal.id, {
+          await targetCal.createReminder({
             title: item.title,
-            notes: [
-              item.keyCode ? `凭证/关键码：${item.keyCode}` : '',
-              item.rawText,
-            ]
-              .filter(Boolean)
-              .join('\n'),
+            notes: calendarNotes(item),
             location: item.location,
             dueDate,
             alarms: [{ relativeOffset: 0 }],
@@ -228,25 +261,25 @@ export async function syncToSystemReminderOrCalendar(
 
   // Fallback: write to System Calendar
   try {
-    const calPerm = await Calendar.requestCalendarPermissionsAsync();
+    const calPerm = await Calendar.requestCalendarPermissions();
     if (calPerm.status !== 'granted') {
       return {
         ok: false,
         message: '未授予日历/提醒事项权限，请在手机系统设置中开启。',
       };
     }
-    const cals = await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT);
-    const writable = cals.find((c) => c.allowsModifications) || cals[0];
+    const cals = await Calendar.getCalendars(Calendar.EntityTypes.EVENT);
+    const writable = cals.find((c) => c.allowsModifications);
     if (!writable) {
       return { ok: false, message: '未找到可写入的系统日历账户' };
     }
-    await Calendar.createEventAsync(writable.id, {
+    await writable.createEvent({
       title: item.title,
-      notes: item.rawText,
+      notes: calendarNotes(item),
       location: item.location,
       startDate: dueDate,
       endDate: new Date(dueDate.getTime() + 30 * 60000),
-      alarms: [{ relativeOffset: -5 }],
+      alarms: [{ relativeOffset: 0 }],
     });
     return { ok: true, message: '已成功写入手机系统「日历」日程！' };
   } catch (e) {
@@ -274,9 +307,14 @@ export async function triggerHaptic(
   } catch {}
 }
 
-export async function copyToClipboard(value: string): Promise<void> {
-  await Clipboard.setStringAsync(value);
-  await triggerHaptic('light');
+export async function copyToClipboard(value: string): Promise<boolean> {
+  try {
+    if (!await Clipboard.setStringAsync(value)) return false;
+    await triggerHaptic('light');
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function readClipboardText(): Promise<string> {
@@ -287,31 +325,4 @@ export async function readClipboardText(): Promise<string> {
   } catch {
     return '';
   }
-}
-
-export async function exportJsonBackup(
-  payload: unknown
-): Promise<{ ok: boolean; message: string }> {
-  const jsonText = JSON.stringify(payload, null, 2);
-  if (Platform.OS === 'web' && typeof document !== 'undefined') {
-    try {
-      const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `smart-reminder-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      return { ok: true, message: '已导出完整 JSON 备份文件（含所有提醒与偏好记忆）' };
-    } catch {}
-  }
-
-  await Clipboard.setStringAsync(jsonText);
-  await triggerHaptic('success');
-  return {
-    ok: true,
-    message: '已将完整 JSON 备份复制到剪贴板，可粘贴到苹果备忘录保存',
-  };
 }

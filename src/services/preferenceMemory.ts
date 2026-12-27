@@ -17,8 +17,9 @@ export const DEFAULT_TIMING_PREFERENCES: TimingPreferences = {
   quietHoursEnabled: true,
   quietStartHour: 23,
   quietEndHour: 8,
-  autoDetectClipboard: true,
+  autoDetectClipboard: false,
   autoSchedulePush: true,
+  hideNotificationDetails: false,
   themePreference: 'system',
 };
 
@@ -30,9 +31,9 @@ export const INITIAL_PREFERENCE_RULES: PreferenceRule[] = [
     pattern: '登录验证码',
     label: '忽略一次性「登录验证码」短信',
     enabled: true,
-    hitCount: 3,
+    hitCount: 0,
     origin: 'preset',
-    createdAt: new Date(Date.now() - 86400000 * 3).toISOString(),
+    createdAt: new Date().toISOString(),
   },
   {
     id: 'rule-preset-promo',
@@ -41,9 +42,9 @@ export const INITIAL_PREFERENCE_RULES: PreferenceRule[] = [
     pattern: '退订回TD',
     label: '屏蔽含「退订回TD」的营销短信',
     enabled: true,
-    hitCount: 5,
+    hitCount: 0,
     origin: 'preset',
-    createdAt: new Date(Date.now() - 86400000 * 3).toISOString(),
+    createdAt: new Date().toISOString(),
   },
   {
     id: 'rule-preset-pickup',
@@ -53,9 +54,9 @@ export const INITIAL_PREFERENCE_RULES: PreferenceRule[] = [
     label: '包含「取件码」一律自动设提醒',
     priorityOverride: 'high',
     enabled: true,
-    hitCount: 4,
+    hitCount: 0,
     origin: 'preset',
-    createdAt: new Date(Date.now() - 86400000 * 2).toISOString(),
+    createdAt: new Date().toISOString(),
   },
 ];
 
@@ -66,18 +67,25 @@ export const INITIAL_PREFERENCE_RULES: PreferenceRule[] = [
  */
 export function extractSenderTag(text: string): string | undefined {
   const trimmed = text.trim();
-  const bracketMatch = trimmed.match(/^[【\[]([^】\]]{2,14})[】\]]/);
+  const bracketMatch = trimmed.match(/^[【[]([^】\]]{2,14})[】\]]/);
   if (bracketMatch) {
     return bracketMatch[1].trim();
   }
-  const speakerMatch = trimmed.match(/^([\u4e00-\u9fa5A-Za-z0-9_\-]{2,8})[：:]\s*\S/);
-  if (speakerMatch) {
+  const speakerMatch = trimmed.match(/^([\u4e00-\u9fa5A-Za-z0-9_-]{2,8})[：:]\s*\S/);
+  if (speakerMatch && !/^[^：:]*\d[：:]\d{2}/.test(trimmed)) {
     const candidate = speakerMatch[1].trim();
     if (!/^(注意|提示|通知|时间|地点|取件码|验证码|账单)$/.test(candidate)) {
       return candidate;
     }
   }
   return undefined;
+}
+
+/** Keep authentication messages out of cloud requests, history and backups. */
+export function isLoginOtp(text: string): boolean {
+  if (/登录验证码|注册验证码|动态密码|短信口令|\bOTP\b|verification code|one.time (?:passcode|code)/i.test(text)) return true;
+  const withoutPickupCodes = text.replace(/(?:取件|取餐|核销|取货)(?:验证码|校验码)/g, '');
+  return /验证码|校验码|动态码|安全码/.test(withoutPickupCodes);
 }
 
 /**
@@ -97,12 +105,6 @@ export function evaluatePreferenceRules(
   const normalizedText = text.toLowerCase();
   const normalizedSender = (senderTag || '').toLowerCase();
 
-  // Special semantic alias for preset "登录验证码"
-  const isLoginOtp =
-    /验证码/.test(text) &&
-    /(分钟|切勿|泄露|登录|注册|动态密码|身份验证|校验码)/.test(text) &&
-    !/(取件|取餐|核销|取货)/.test(text);
-
   const scored: { rule: PreferenceRule; score: number }[] = [];
 
   for (const rule of enabledRules) {
@@ -117,7 +119,7 @@ export function evaluatePreferenceRules(
         normalizedText.startsWith(`${pat}:`);
     } else if (rule.matchField === 'keyword') {
       if (rule.pattern === '登录验证码') {
-        matched = isLoginOtp;
+        matched = isLoginOtp(text);
       } else {
         matched = normalizedText.includes(pat);
       }
@@ -227,7 +229,7 @@ export function deriveRuleFromItem(
   }
 
   // Fallback: take clean 2-6 character core phrase from title
-  const fallbackKw = item.title
+  const fallbackKw = (item.status === 'ignored' ? item.rawText : item.title)
     .replace(/[^\u4e00-\u9fa5A-Za-z0-9]/g, '')
     .slice(0, 4) || item.rawText.trim().slice(0, 4);
 
@@ -254,120 +256,56 @@ export function deriveRuleFromItem(
 export function parseNaturalLanguageRule(
   rawInput: string
 ): Omit<PreferenceRule, 'id' | 'createdAt' | 'hitCount'> | null {
-  const input = rawInput.trim();
-  if (!input) return null;
+  const input = rawInput.trim().replace(/[。！!，,、\s]+$/, '');
+  if (!input || (isLoginOtp(input) && /\d{4,}/.test(input))) return null;
+  const ignore = /忽略|屏蔽|拦截|别烦|(?:不|别|不要|不用|无需)(?:再)?提醒|过滤|拉黑|免打扰|跳过|不看/.test(input);
+  const action: MemoryRuleAction = ignore ? 'always_ignore' : 'always_keep';
+  const urgent = /紧急|最高|立刻|马上|高优/.test(input);
 
-  const isIgnore = /(忽略|屏蔽|别烦|不提醒|不要提醒|过滤|拉黑|免打扰|跳过|不看)/.test(input);
-  const action: MemoryRuleAction = isIgnore ? 'always_ignore' : 'always_keep';
-  const isUrgent = /(紧急|最高|立刻|马上|高优)/.test(input);
-  const priorityOverride: ReminderPriority | undefined =
-    action === 'always_keep' ? (isUrgent ? 'urgent' : 'high') : undefined;
+  const quoted = input.match(/[「『"“'【[]([^」』"”'】\]]+)[」』"”'】\]]/);
+  const from = input.match(/(?:来自|来源是?)\s*([\u4e00-\u9fa5A-Za-z0-9_-]+?)(?=发来|发的|的(?:消息|通知|短信|推送|提醒)|一律|全部|都|别烦|必提醒|[，,\s]|$)/)
+    || input.match(/^(?:所有|凡是|收到)?\s*([\u4e00-\u9fa5A-Za-z0-9_-]+?)(?:发的|发来的)/);
+  const keyword = input.match(/(?:包含|带有|含有|关于|提到|^有)\s*([\u4e00-\u9fa5A-Za-z0-9_-]+?)(?=的|都|一律|消息|通知|短信|别烦|必提醒|[，,\s]|$)/);
+  const senderHint = /来源|来自|发的|发来|群里|商家|店铺/.test(input);
 
-  // Check quoted pattern first: 「...」 『...』 "..." “...” 【...】
-  const quoted = input.match(/[「『"“'【\[]([^」』"”'】\]]{1,16})[」』"”'】\]]/);
-  const isSenderHint = /(来源|来自|发的|发来|群里|商家|店铺)/.test(input);
-
+  let pattern: string;
+  let matchField: MemoryRuleMatchField = 'keyword';
   if (quoted) {
-    const pattern = quoted[1].trim();
-    const matchField: MemoryRuleMatchField = isSenderHint ? 'sender' : 'keyword';
-    return {
-      action,
-      matchField,
-      pattern,
-      label:
-        action === 'always_keep'
-          ? `${matchField === 'sender' ? '来源' : '包含'}「${pattern}」必提醒`
-          : `屏蔽${matchField === 'sender' ? '来源' : '含'}「${pattern}」的消息`,
-      priorityOverride,
-      enabled: true,
-      origin: 'manual',
-    };
+    pattern = quoted[1].trim();
+    if (senderHint) matchField = 'sender';
+  } else if (from) {
+    matchField = 'sender';
+    pattern = from[1].replace(/^(老板|同事|客服|所有)/, '') || from[1];
+  } else if (keyword) {
+    pattern = keyword[1];
+  } else {
+    pattern = input
+      .replace(/^(?:请|帮我|所有|凡是|一律|统统|全部|忽略|屏蔽|拦截|过滤|(?:不|别|不要|不用|无需)再?提醒我?|提醒我)+/, '')
+      .replace(/(?:的消息|的通知|的短信|一律|全部|都|必须|必|要|紧急|高优先级|别烦我|不再?提醒|不要提醒|忽略|屏蔽|提醒我?)+$/, '')
+      .trim();
   }
-
-  // Try pattern: "<X>发的" or "来自<X>"
-  const senderExtract =
-    input.match(/(?:来自|来源是?)\s*([\u4e00-\u9fa5A-Za-z0-9]{2,10})/) ||
-    input.match(/^(?:所有|凡是)?\s*([\u4e00-\u9fa5A-Za-z0-9]{2,10}?)(?:发的|发来的)/);
-
-  if (senderExtract) {
-    const pattern = senderExtract[1].replace(/^(老板|同事|客服|所有)/, '') || senderExtract[1];
-    return {
-      action,
-      matchField: 'sender',
-      pattern,
-      label:
-        action === 'always_keep'
-          ? `来自「${pattern}」的消息必提醒`
-          : `屏蔽来自「${pattern}」的通知`,
-      priorityOverride,
-      enabled: true,
-      origin: 'manual',
-    };
-  }
-
-  // Try pattern: "包含/关于/带有 <X> 的"
-  const kwExtract = input.match(
-    /(?:包含|带有?|关于|提到|有)\s*([\u4e00-\u9fa5A-Za-z0-9]{2,10}?)(?:的|都|一律|消息|通知|短信|$)/
-  );
-  if (kwExtract) {
-    const pattern = kwExtract[1].trim();
-    return {
-      action,
-      matchField: 'keyword',
-      pattern,
-      label:
-        action === 'always_keep'
-          ? `包含「${pattern}」的消息必提醒`
-          : `忽略包含「${pattern}」的消息`,
-      priorityOverride,
-      enabled: true,
-      origin: 'manual',
-    };
-  }
-
-  // Fallback: strip filler verbs and treat core noun as keyword
-  const cleaned = input
-    .replace(/(所有|凡是|一律|统统|全部|都要|必提醒|提醒我|别烦我|不提醒|忽略|屏蔽|的消息|的通知|的短信)/g, '')
-    .trim()
-    .slice(0, 10);
-
-  if (!cleaned) return null;
-
+  if (!pattern || /[「」『』“”【】"[\]]/.test(pattern) || (isLoginOtp(pattern) && !ignore)) return null;
+  const subject = (matchField === 'sender' ? '来自' : '包含') + '「' + pattern + '」的消息';
+  const instruction = ignore ? '忽略' : urgent ? '紧急提醒' : '总是提醒';
   return {
-    action,
-    matchField: 'keyword',
-    pattern: cleaned,
-    label:
-      action === 'always_keep'
-        ? `包含「${cleaned}」的消息必提醒`
-        : `忽略包含「${cleaned}」的消息`,
-    priorityOverride,
+    action, matchField, pattern,
+    label: instruction + subject,
+    priorityOverride: ignore ? undefined : urgent ? 'urgent' : 'high',
     enabled: true,
     origin: 'manual',
   };
 }
 
-/**
- * Format user memory rules and timing habits into a structured system prompt block for LLMs.
- */
-export function buildMemoryPromptBlock(
-  rules: PreferenceRule[],
-  timing: TimingPreferences
-): string {
-  const active = rules.filter((r) => r.enabled);
-  const keepLines = active
-    .filter((r) => r.action === 'always_keep')
-    .map((r) => `- [必提醒] ${r.label} (${r.matchField}="${r.pattern}")`);
-  const ignoreLines = active
-    .filter((r) => r.action === 'always_ignore')
-    .map((r) => `- [必忽略] ${r.label} (${r.matchField}="${r.pattern}")`);
+export function sameCondition(a: Pick<PreferenceRule, 'pattern' | 'matchField'>,
+  b: Pick<PreferenceRule, 'pattern' | 'matchField'>) {
+  return a.matchField === b.matchField && a.pattern.trim().toLowerCase() === b.pattern.trim().toLowerCase();
+}
 
+/** Personal sender names and rule labels are evaluated locally, never added to the cloud prompt. */
+export function buildTimingPrompt(timing: TimingPreferences): string {
   const pad = (n: number) => String(n).padStart(2, '0');
 
   return [
-    '【用户专属偏好记忆（最高优先级，必须严格遵守）】',
-    keepLines.length > 0 ? keepLines.join('\n') : '- 暂无额外白名单',
-    ignoreLines.length > 0 ? ignoreLines.join('\n') : '- 暂无额外黑名单',
     '【用户作息与提醒时间习惯】',
     `- 快递取件无明确时刻时，默认设在 ${pad(timing.parcelDefaultHour)}:${pad(timing.parcelDefaultMinute)}`,
     `- 会议/日程默认提前 ${timing.meetingLeadMinutes} 分钟提醒`,
@@ -399,8 +337,8 @@ export function applyQuietHours(
   }
 
   const h = result.getHours();
-  const inLateNight = h >= timing.quietStartHour;
-  const inEarlyMorning = h < timing.quietEndHour;
+  const inLateNight = timing.quietStartHour > timing.quietEndHour && h >= timing.quietStartHour;
+  const inEarlyMorning = h < timing.quietEndHour || (h === timing.quietEndHour && result.getMinutes() < 30);
 
   if (inLateNight) {
     result.setDate(result.getDate() + 1);

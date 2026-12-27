@@ -30,8 +30,13 @@ yarn-error.*
 .DS_Store
 *.pem
 
-# local env files
-.env*.local
+# local credentials, personal backups and generated installation packages
+.env
+.env.*
+!.env.example
+smart-reminder-????-??-??.json
+*.ipa
+/build/
 
 # typescript
 *.tsbuildinfo

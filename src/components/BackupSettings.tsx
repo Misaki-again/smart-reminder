@@ -72,7 +72,7 @@ export function BackupSettings() {
           {!!backup.timingPreferences && option('timing', '采用备份中的作息和外观')}
           {Platform.OS !== 'web' && timing.autoSchedulePush && plan.future > 0 &&
             option('notifications', '为 ' + plan.future + ' 条未来待办安排通知')}
-          <Text style={note}>同一编号保留本机版本。只导入可信文件，新增规则可能影响之后的过滤和云端分析。原有通知和隐私开关保持不变。</Text>
+          <Text style={note}>同一编号保留本机版本。只导入可信文件，新增规则会影响之后的过滤结果。原有通知和隐私开关保持不变。</Text>
           <View style={styles.row}>
             <View style={{ flex: 1 }}><ActionButton label="取消导入" variant="quiet" disabled={busy}
               onPress={() => { setBackup(null); setFeedback(null); }} /></View>

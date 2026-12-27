@@ -37,6 +37,7 @@ import {
   deriveRuleFromItem,
   isLoginOtp,
   parseNaturalLanguageRule,
+  sameCondition,
 } from '@/services/preferenceMemory';
 import { minutesFrom } from '@/services/localCalendar';
 import {
@@ -443,9 +444,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const target = reminders.find(r => r.id === itemId);
       if (!target || target.rawText === '[验证码已隐藏]' || isLoginOtp(target.rawText)) return;
       const derived = deriveRuleFromItem(target, action);
-      const previous = rules.find(r =>
-        r.matchField === derived.matchField && r.pattern.toLowerCase() === derived.pattern.toLowerCase()
-      );
+      const previous = rules.find(rule => sameCondition(rule, derived));
       const learned: PreferenceRule = {
         ...derived,
         id: previous?.id ?? `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -493,16 +492,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const parsed = parseNaturalLanguageRule(input);
       if (!parsed) return null;
 
+      const prior = rulesRef.current.filter(rule => sameCondition(rule, parsed));
+      const previous = prior[0];
       const created: PreferenceRule = {
         ...parsed,
-        id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        hitCount: 0,
-        createdAt: new Date().toISOString(),
+        id: previous?.id ?? `rule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        hitCount: prior.reduce((count, rule) => count + rule.hitCount, 0),
+        createdAt: previous?.createdAt ?? new Date().toISOString(),
       };
 
-      changeRules(current => [created, ...current]);
+      const saved = await changeRules(current => [created, ...current.filter(rule => !sameCondition(rule, created))]);
+      if (saved) {
+        showToast(previous ? '已更新这条规则' : '已添加规则', {
+          action: () => changeRules(current => current.includes(created)
+            ? [...prior, ...current.filter(rule => rule.id !== created.id)] : current),
+        });
+      }
       await triggerHaptic('success');
-      showToast('🧠 新偏好已加入记忆库：' + created.label);
       return created;
     },
     [changeRules, showToast]

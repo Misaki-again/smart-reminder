@@ -7,7 +7,7 @@ import {
 } from '@/services/localNlpEngine';
 import {
   applyQuietHours,
-  buildMemoryPromptBlock,
+  buildTimingPrompt,
   evaluatePreferenceRules,
   extractSenderTag,
   isLoginOtp,
@@ -104,10 +104,12 @@ export async function analyzeSmartMessage(
     return analyzeWithLocalEngine(input, rules, timing);
   }
 
-  // Filter private text before constructing an outbound request, including shortcuts.
+  // Apply personal rules on the device. A cloud classifier need not know unrelated senders or topics.
+  let textRule: PreferenceRule | undefined;
   if (input.text.trim()) {
     const local = analyzeWithLocalEngine(input, rules, timing);
     if (isLoginOtp(input.text) || (!local.keep && local.matchedRuleId)) return local;
+    if (local.matchedRuleId) textRule = rules.find(rule => rule.id === local.matchedRuleId);
   }
 
   const preset = AI_PROVIDER_PRESETS[aiConfig.providerId];
@@ -121,7 +123,7 @@ export async function analyzeSmartMessage(
     );
   }
 
-  const memoryBlock = buildMemoryPromptBlock(rules, timing);
+  const timingBlock = buildTimingPrompt(timing);
   const weekNames = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
   const nowDesc = `${now.toISOString()}（本地时间：${now.getFullYear()}年${
     now.getMonth() + 1
@@ -135,7 +137,7 @@ export async function analyzeSmartMessage(
 
 你的任务是分析用户收到的手机通知、聊天消息或截图内容，判断它是否对用户有实际行动价值（需要到时候提醒），还是属于无需提醒的噪音（促销广告、一次性登录验证码、纯闲聊）。
 
-${memoryBlock}
+${timingBlock}
 
 请严格只输出一个合法 JSON 对象（不要输出任何 Markdown 代码块以外的解释），字段定义如下：
 {
@@ -234,7 +236,7 @@ ${memoryBlock}
         ? localRec.recurrenceLabel || RECURRENCE_LABELS[recurrence]
         : undefined;
 
-    const matchedRule = evaluatePreferenceRules(effectiveText, senderTag, category, rules);
+    const matchedRule = textRule ?? evaluatePreferenceRules(effectiveText, senderTag, category, rules);
 
     let keep = parsed.keep;
     let reason = String(parsed.reason || 'AI 智能语义分析完成').trim();
@@ -253,7 +255,7 @@ ${memoryBlock}
     if (keep) {
       const parsedDate = parsed.remindAt ? new Date(String(parsed.remindAt)) : null;
       if (parsedDate && !Number.isNaN(parsedDate.getTime())) {
-        const adjusted = applyQuietHours(parsedDate, priority, timing, now);
+        const adjusted = parsedDate <= now ? parsedDate : applyQuietHours(parsedDate, priority, timing, now);
         remindAtIso = adjusted.toISOString();
         timeLabel = formatFriendlyDateTime(adjusted, now);
       } else {

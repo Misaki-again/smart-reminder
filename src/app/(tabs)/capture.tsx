@@ -227,7 +227,7 @@ export default function CaptureScreen() {
                 </View>
               )}
               {cloud && !duplicate && (
-                <Text style={note}>提交后由{preset.name.split(' ')[0]}处理，可能发送消息原文和偏好规则。手动设置只在本机处理。</Text>
+                <Text style={note}>提交后由{preset.name.split(' ')[0]}处理，会发送消息内容和时间偏好。手动设置只在本机处理。</Text>
               )}
               {!!error && <Text accessibilityRole="alert" style={[styles.note, { color: p.red }]}>{error}</Text>}
               <ActionButton label={submitLabel} icon={batch ? 'layers-outline' : 'checkmark'}

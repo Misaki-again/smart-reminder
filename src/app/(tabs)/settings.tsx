@@ -159,7 +159,7 @@ export default function SettingsScreen() {
               识别服务
             </Text>
             <Text style={[styles.sectionSub, { color: palette.textMuted }]}>
-              本地模式离线运行。启用云端后，消息原文、快捷指令输入、截图和偏好规则会发送给所选服务商。识别出的文字验证码会在本机拦截，请勿上传含验证码的截图。
+              本地模式离线运行。启用云端后，提交的消息、快捷指令输入、所选截图和时间偏好会发送给所选服务商。个人规则只在本机匹配。识别出的文字验证码会在本机拦截，请勿上传含验证码的截图。
             </Text>
 
             <View style={styles.providerList}>

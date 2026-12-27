@@ -8,8 +8,11 @@ on:
 
 jobs:
   verify:
-    name: Typecheck, Unit Tests & Web Bundle
+    name: Typecheck, time zones and web flows
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout repository
@@ -27,8 +30,15 @@ jobs:
       - name: TypeScript typecheck
         run: npm run typecheck
 
-      - name: Run core NLP & Preference Memory tests
-        run: npm test
+      - name: Test reminders in three time zones
+        run: |
+          for zone in Asia/Shanghai UTC America/Los_Angeles; do
+            echo "Running tests in $zone"
+            TZ="$zone" npm test
+          done
 
-      - name: Verify Expo Web production export
-        run: npx expo export --platform web
+      - name: Build the production web app
+        run: npm run build:web
+
+      - name: Test the app in Chrome
+        run: npm run test:web

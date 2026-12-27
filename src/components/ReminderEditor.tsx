@@ -8,6 +8,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ActionButton, IconButton, Options } from '@/components/Controls';
 import { DateTimeField } from '@/components/DateTimeField';
+import { CATEGORIES } from '@/constants/quickEntries';
 import { useSmartRemind } from '@/context/AppContext';
 import { dayKey, fromLocalTime, minutesFrom, toLocalTime, type LocalTime } from '@/services/localCalendar';
 import { formatFriendlyDateTime, getMonthlyDay } from '@/services/localNlpEngine';
@@ -22,11 +23,6 @@ const REPEAT = [
 const PRIORITIES = [
   { key: 'normal', label: '普通' }, { key: 'high', label: '重要' }, { key: 'urgent', label: '紧急' },
 ] as const;
-export const CATEGORIES = [
-  { key: 'task', label: '待办' }, { key: 'schedule', label: '日程' }, { key: 'parcel', label: '快递' },
-  { key: 'finance', label: '账单' }, { key: 'travel', label: '出行' },
-] as const;
-
 function initialTime(item: ReminderItem | undefined, day: string | undefined, now: Date) {
   if (item) {
     const due = new Date(item.remindAt || '');
@@ -38,12 +34,12 @@ function initialTime(item: ReminderItem | undefined, day: string | undefined, no
   }
 }
 
-export function ReminderEditor({ item, day }: { item?: ReminderItem; day?: string }) {
+export function ReminderEditor({ item, day, initialTitle }: { item?: ReminderItem; day?: string; initialTitle?: string }) {
   const router = useRouter();
   const { palette: p, timing, saveReminder, now, showToast, completeReminder, deleteReminder,
     syncReminderToSystem, teachPreferenceFromItem } = useSmartRemind();
   const [opened] = useState(() => new Date());
-  const [title, setTitle] = useState(item ? restoredTitle(item) : '');
+  const [title, setTitle] = useState(item ? restoredTitle(item) : initialTitle ?? '');
   const [rawText, setRawText] = useState(
     item?.engine === 'manual' && item.rawText === item.title ? '' : item?.rawText ?? ''
   );

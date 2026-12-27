@@ -1,5 +1,3 @@
-import type { ReminderItem } from '@/types/models';
-
 export interface SimulationScenario {
   id: string;
   sourceApp: string;
@@ -73,73 +71,3 @@ export const SIMULATION_SCENARIOS: SimulationScenario[] = [
     text: '哈哈哈哈刚才那个视频笑死我了，你们晚上吃啥？',
   },
 ];
-
-export function createSeedReminders(now: Date = new Date()): ReminderItem[] {
-  const todayEvening = new Date(now);
-  todayEvening.setHours(18, 30, 0, 0);
-  if (todayEvening.getTime() <= now.getTime()) {
-    todayEvening.setTime(now.getTime() + 45 * 60000);
-  }
-
-  const tomorrowMeeting = new Date(now);
-  tomorrowMeeting.setDate(tomorrowMeeting.getDate() + 1);
-  tomorrowMeeting.setHours(14, 45, 0, 0);
-
-  return [
-    {
-      id: 'seed-parcel-1',
-      title: '去幸福里3号店 (5-2-3041)',
-      rawText: '【菜鸟驿站】您的包裹已到幸福里3号店，凭取件码 5-2-3041 尽快领取，21:00关门。',
-      sourceApp: '短信',
-      senderTag: '菜鸟驿站',
-      category: 'parcel',
-      priority: 'high',
-      status: 'pending',
-      remindAt: todayEvening.toISOString(),
-      timeLabel: '今天下班顺路提醒',
-      keyCode: '5-2-3041',
-      location: '幸福里3号店',
-      reason: '命中偏好「包含取件码一律自动设提醒」 · 提取关键码「5-2-3041」',
-      engine: 'local',
-      matchedRuleId: 'rule-preset-pickup',
-      matchedRuleSummary: '包含「取件码」一律自动设提醒',
-      confidence: 0.98,
-      createdAt: new Date(now.getTime() - 25 * 60000).toISOString(),
-    },
-    {
-      id: 'seed-meeting-2',
-      title: '明天下午3点在3楼会议室过一下季度方案…',
-      rawText: '老张：明天下午3点在3楼会议室过一下季度方案，记得把最新版报价单带上。',
-      sourceApp: '微信',
-      senderTag: '老张',
-      category: 'schedule',
-      priority: 'high',
-      status: 'pending',
-      remindAt: tomorrowMeeting.toISOString(),
-      timeLabel: '明天 14:45 (提前15分钟)',
-      location: '3楼会议室',
-      reason: '检测到明确会议时间与待办物品 · 自动提前15分钟提醒',
-      engine: 'local',
-      confidence: 0.92,
-      createdAt: new Date(now.getTime() - 55 * 60000).toISOString(),
-    },
-    {
-      id: 'seed-promo-3',
-      title: '潮流服饰旗舰店 · 已按偏好静默',
-      rawText: '【潮流服饰旗舰店】年末狂欢全场5折起，满300减50限时领券，退订回TD。',
-      sourceApp: '短信',
-      senderTag: '潮流服饰旗舰店',
-      category: 'noise',
-      priority: 'normal',
-      status: 'ignored',
-      remindAt: null,
-      timeLabel: '已拦截',
-      reason: '命中记忆规则：屏蔽含「退订回TD」的营销短信',
-      engine: 'local',
-      matchedRuleId: 'rule-preset-promo',
-      matchedRuleSummary: '屏蔽含「退订回TD」的营销短信',
-      confidence: 0.96,
-      createdAt: new Date(now.getTime() - 90 * 60000).toISOString(),
-    },
-  ];
-}

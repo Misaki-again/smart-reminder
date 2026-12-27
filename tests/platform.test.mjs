@@ -74,7 +74,12 @@ test('temporary storage failures and malformed records cannot overwrite saved da
   data.set('sr_reminders_v1', '[]');
   assert.deepEqual(await loadStoredReminders(), []);
   data.clear();
-  assert.ok((await loadStoredReminders()).length > 0);
+  assert.deepEqual(await loadStoredReminders(), []);
+  assert.ok((await loadStoredRules()).every(rule => rule.hitCount === 0));
+  const legacy = [{ id: 'seed-parcel-1', rawText: '我的快递', title: '快递', reason: '',
+    timeLabel: '未来', status: 'pending' }];
+  data.set('sr_reminders_v1', JSON.stringify(legacy));
+  assert.deepEqual(await loadStoredReminders(), legacy);
 });
 
 test('native keychain errors propagate, web keys and OTPs stay out of persistent storage', async () => {

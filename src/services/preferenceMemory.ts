@@ -17,7 +17,7 @@ export const DEFAULT_TIMING_PREFERENCES: TimingPreferences = {
   quietHoursEnabled: true,
   quietStartHour: 23,
   quietEndHour: 8,
-  autoDetectClipboard: true,
+  autoDetectClipboard: false,
   autoSchedulePush: true,
   themePreference: 'system',
 };
@@ -30,9 +30,9 @@ export const INITIAL_PREFERENCE_RULES: PreferenceRule[] = [
     pattern: '登录验证码',
     label: '忽略一次性「登录验证码」短信',
     enabled: true,
-    hitCount: 3,
+    hitCount: 0,
     origin: 'preset',
-    createdAt: new Date(Date.now() - 86400000 * 3).toISOString(),
+    createdAt: new Date().toISOString(),
   },
   {
     id: 'rule-preset-promo',
@@ -41,9 +41,9 @@ export const INITIAL_PREFERENCE_RULES: PreferenceRule[] = [
     pattern: '退订回TD',
     label: '屏蔽含「退订回TD」的营销短信',
     enabled: true,
-    hitCount: 5,
+    hitCount: 0,
     origin: 'preset',
-    createdAt: new Date(Date.now() - 86400000 * 3).toISOString(),
+    createdAt: new Date().toISOString(),
   },
   {
     id: 'rule-preset-pickup',
@@ -53,9 +53,9 @@ export const INITIAL_PREFERENCE_RULES: PreferenceRule[] = [
     label: '包含「取件码」一律自动设提醒',
     priorityOverride: 'high',
     enabled: true,
-    hitCount: 4,
+    hitCount: 0,
     origin: 'preset',
-    createdAt: new Date(Date.now() - 86400000 * 2).toISOString(),
+    createdAt: new Date().toISOString(),
   },
 ];
 

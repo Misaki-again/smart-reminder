@@ -3,7 +3,6 @@ import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
 import { AI_PROVIDER_PRESETS, DEFAULT_AI_CONFIG } from '@/constants/providers';
-import { createSeedReminders } from '@/constants/samples';
 import {
   DEFAULT_TIMING_PREFERENCES,
   INITIAL_PREFERENCE_RULES,
@@ -49,7 +48,7 @@ async function loadCollection<T>(
 }
 
 export async function loadStoredReminders(): Promise<ReminderItem[]> {
-  const items = await loadCollection<ReminderItem>(KEYS.REMINDERS, createSeedReminders,
+  const items = await loadCollection<ReminderItem>(KEYS.REMINDERS, () => [],
     (item) => typeof item.id === 'string' && typeof item.rawText === 'string' &&
       typeof item.title === 'string' && typeof item.reason === 'string' &&
       typeof item.timeLabel === 'string' && ['pending', 'ignored', 'done'].includes(item.status));

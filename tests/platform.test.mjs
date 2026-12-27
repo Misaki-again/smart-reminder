@@ -12,7 +12,13 @@ const stubs = new Map(Object.entries({
     export const requestRemindersPermissions = async () => ({ status: 'granted' });
     export const requestCalendarPermissions = async () => ({ status: 'granted' });
   `,
-  'expo-clipboard': '',
+  'expo-clipboard': `
+    export const clipboard = { status: 'saved' };
+    export const setStringAsync = async () => {
+      if (clipboard.status === 'error') throw Error('permission');
+      return clipboard.status === 'saved';
+    };
+  `,
   'expo-notifications': `
     export const DEFAULT_ACTION_IDENTIFIER = 'open';
     export const SchedulableTriggerInputTypes = { DATE: 'date' };
@@ -35,7 +41,13 @@ const stubs = new Map(Object.entries({
   `,
   'expo-haptics': '',
   'expo-secure-store': `
-    export async function setItemAsync() { throw Error('locked'); }
+    export const secure = new Map();
+    export const getItemAsync = async key => secure.get(key);
+    export const deleteItemAsync = async key => secure.delete(key);
+    export async function setItemAsync(key, value) {
+      if (secure.has('locked')) throw Error('locked');
+      secure.set(key, value);
+    }
   `,
   '@react-native-async-storage/async-storage': `
     export const data = new Map();
@@ -53,13 +65,15 @@ const hooks = registerHooks({
   },
 });
 const { Platform } = await import('react-native');
+const { secure } = await import('expo-secure-store');
+const { clipboard } = await import('expo-clipboard');
 const { calendars } = await import('expo-calendar');
 const { data, default: storage } = await import('@react-native-async-storage/async-storage');
 const { calls } = await import('expo-notifications');
-const { syncToSystemReminderOrCalendar, scheduleReminderNotification, getNotificationRepairs,
+const { copyToClipboard, syncToSystemReminderOrCalendar, scheduleReminderNotification, getNotificationRepairs,
   listenForReminderResponses, configureNotificationsOnce } = await import('@/services/nativeBridge');
 const { loadStoredReminders, loadStoredRules, saveProviderApiKeyStorage,
-  loadProviderApiKey, saveLastHandledClipboard } = await import('@/services/storage');
+  loadProviderApiKey, saveRecognitionSettings, saveLastHandledClipboard } = await import('@/services/storage');
 hooks.deregister();
 
 test('iOS uses writable reminder calendar and falls back to an event if unavailable', async () => {
@@ -109,12 +123,15 @@ test('temporary storage failures and malformed records cannot overwrite saved da
 });
 
 test('native keychain errors propagate, web keys and OTPs stay out of persistent storage', async () => {
-  await assert.rejects(saveProviderApiKeyStorage('qwen', 'mock'), /locked/);
+  Platform.OS = 'ios';
+  secure.set('locked', true);
+  await assert.rejects(saveProviderApiKeyStorage('qwen', 'mock', 'https://example.test'), /locked/);
+  secure.clear();
   Platform.OS = 'web';
   data.clear();
   data.set('sr_apikey_qwen', 'legacy');
-  assert.equal(await loadProviderApiKey('qwen'), '');
-  await saveProviderApiKeyStorage('qwen', 'new');
+  assert.equal(await loadProviderApiKey('qwen', 'https://example.test'), '');
+  await saveProviderApiKeyStorage('qwen', 'new', 'https://example.test');
   await saveLastHandledClipboard('您的验证码为 123456');
   assert.equal(data.size, 0);
 });
@@ -159,4 +176,37 @@ test('iOS registers both authenticated actions, reads cold taps once and respect
   assert.equal(listenForReminderResponses(() => assert.fail()), undefined);
   assert.equal(await scheduleReminderNotification(item), undefined);
   assert.equal(calls.requests.length, 1);
+});
+
+test('saved credentials are bound to one provider and address, including after a failed configuration write', async t => {
+  Platform.OS = 'ios';
+  secure.clear();
+  data.clear();
+  const a = { providerId: 'custom', baseUrl: 'https://one.test/v1' };
+  const b = { ...a, baseUrl: 'https://two.test/v1' };
+  secure.set('sr_apikey_custom', 'legacy');
+  assert.equal(await loadProviderApiKey('custom', a.baseUrl), 'legacy');
+  await saveRecognitionSettings(a, 'first-key', a, 'legacy');
+  assert.equal(await loadProviderApiKey('custom', a.baseUrl), 'first-key');
+  assert.equal(await loadProviderApiKey('custom', b.baseUrl), '');
+  assert.equal(await loadProviderApiKey('qwen', a.baseUrl), '');
+  assert.doesNotMatch(JSON.stringify([...data.values()]), /first-key|legacy/);
+  const mock = t.mock.method(storage, 'setItem', async () => { throw Error('full'); });
+  await assert.rejects(saveRecognitionSettings(b, 'second-key', a, 'first-key'), /full/);
+  mock.mock.restore();
+  assert.equal(await loadProviderApiKey('custom', a.baseUrl), 'first-key');
+  assert.equal(await loadProviderApiKey('custom', b.baseUrl), '');
+  await saveRecognitionSettings(b, 'second-key', a, 'first-key');
+  assert.equal(await loadProviderApiKey('custom', a.baseUrl), '');
+  assert.equal(await loadProviderApiKey('custom', b.baseUrl), 'second-key');
+  await saveRecognitionSettings(b, '', b, 'second-key');
+  assert.equal(secure.size, 0);
+});
+
+test('copy feedback respects both denied results and clipboard exceptions', async () => {
+  Platform.OS = 'web';
+  for (const state of ['saved', 'denied', 'error']) {
+    clipboard.status = state;
+    assert.equal(await copyToClipboard('测试'), state === 'saved');
+  }
 });

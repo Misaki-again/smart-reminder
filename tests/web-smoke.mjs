@@ -237,3 +237,37 @@ test('a calendar download preserves the reminder time, multiline notes and locat
   await wait('已导出一份独立副本');
   assert.equal((await items())[0].syncedToSystem, true);
 });
+
+test('connection tests use only a draft, credentials clear on address changes and never persist on web', async t => {
+  const { page, label, click, wait, read } = await openApp(t, '/settings', 320);
+  const requests = [];
+  await page.route('https://model.example.test/v1/chat/completions', async route => {
+    const request = route.request();
+    requests.push([request.headers().authorization, request.postDataJSON().messages]);
+    await route.fulfill({ json: { choices: [{ message: { content: '连接成功' } }] } });
+  });
+  await wait('正在使用 · 本机识别');
+  await label('自定义接口').click();
+  await label('接口地址').fill('https://model.example.test/v1');
+  const credential = label('API Key');
+  await credential.fill('only-for-this-test');
+  await click('测试连接');
+  await wait('连接成功，用时');
+  assert.deepEqual(requests, [['Bearer only-for-this-test', [{ role: 'user', content: '请只回复“连接成功”四个字' }]]]);
+  assert.equal(await read('sr_ai_config_v1'), null);
+  await wait('正在使用 · 本机识别');
+  await click('保存并启用');
+  await wait('正在使用 · 自定义接口');
+  assert.equal((await read('sr_ai_config_v1')).baseUrl, 'https://model.example.test/v1');
+  await label('接口地址').fill('https://other.example.test/v1');
+  assert.equal(await credential.inputValue(), '');
+  await click('放弃修改');
+  assert.equal(await credential.inputValue(), 'only-for-this-test');
+  await label('DeepSeek').click();
+  assert.equal(await credential.inputValue(), '');
+  assert.doesNotMatch(await page.evaluate(() => JSON.stringify(localStorage)), /only-for-this-test/);
+  await page.reload();
+  await wait('正在使用 · 本机识别');
+  assert.equal(await credential.inputValue(), '');
+  assert.equal(requests.length, 1);
+});

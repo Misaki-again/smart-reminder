@@ -35,12 +35,8 @@ export function ReminderCard({ item, grouped = false }: { item: ReminderItem; gr
   const snoozes = getContextualSnoozeOptions(timing, now, item.remindAt);
   const copy = async () => {
     if (!code) return;
-    try {
-      await copyToClipboard(code);
-      showToast('已复制关键码');
-    } catch {
-      showToast('复制失败，请允许访问剪贴板');
-    }
+    const ok = await copyToClipboard(code);
+    showToast(ok ? '已复制关键码' : '复制失败，请允许访问剪贴板');
   };
 
   return (

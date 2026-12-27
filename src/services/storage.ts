@@ -104,26 +104,47 @@ export async function saveStoredAIConfig(config: AIConfig): Promise<void> {
   await AsyncStorage.setItem(KEYS.AI_CONFIG, JSON.stringify(config));
 }
 
-export async function loadProviderApiKey(providerId: AIProviderId): Promise<string> {
+const KEY_RECORD = 'endpoint-v1:';
+
+export async function loadProviderApiKey(providerId: AIProviderId, baseUrl: string): Promise<string> {
   const keyName = apiKeyStorageName(providerId);
   if (Platform.OS === 'web') {
     // Remove plaintext left by earlier builds. New keys live only in React state.
     await AsyncStorage.removeItem(keyName);
     return '';
   }
-  return (await SecureStore.getItemAsync(keyName)) || '';
+  const raw = (await SecureStore.getItemAsync(keyName)) || '';
+  if (!raw.startsWith(KEY_RECORD)) return raw; // Previous versions used one raw key per provider.
+  try {
+    const record = JSON.parse(raw.slice(KEY_RECORD.length));
+    return record.baseUrl === baseUrl && typeof record.key === 'string' ? record.key : '';
+  } catch {
+    return '';
+  }
 }
 
 export async function saveProviderApiKeyStorage(
-  providerId: AIProviderId,
-  value: string
+  providerId: AIProviderId, value: string, baseUrl: string
 ): Promise<void> {
-  const keyName = apiKeyStorageName(providerId);
   if (Platform.OS === 'web') return;
+  const keyName = apiKeyStorageName(providerId);
   if (value.trim()) {
-    await SecureStore.setItemAsync(keyName, value.trim());
+    await SecureStore.setItemAsync(keyName, KEY_RECORD + JSON.stringify({ baseUrl, key: value.trim() }));
   } else {
     await SecureStore.deleteItemAsync(keyName);
+  }
+}
+
+/** Bind credentials to the endpoint before activating it. Configuration storage never receives the key. */
+export async function saveRecognitionSettings(next: AIConfig, key: string, previous: AIConfig, previousKey: string) {
+  const { providerId, baseUrl } = next;
+  if (providerId === 'local_only') return saveStoredAIConfig(next);
+  await saveProviderApiKeyStorage(providerId, key, baseUrl);
+  try {
+    await saveStoredAIConfig(next);
+  } catch (error) {
+    await saveProviderApiKeyStorage(providerId, previousKey, previous.baseUrl);
+    throw error;
   }
 }
 

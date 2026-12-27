@@ -52,8 +52,7 @@ import {
   loadStoredRules,
   loadStoredTiming,
   saveLastHandledClipboard,
-  saveProviderApiKeyStorage,
-  saveStoredAIConfig,
+  saveRecognitionSettings,
   saveStoredReminders,
   saveStoredRules,
   saveStoredTiming,
@@ -121,9 +120,7 @@ interface AppContextValue {
   importBackup: (backup: Backup, options: ImportOptions) => Promise<string>;
   repairNotifications: () => Promise<void>;
 
-  selectAIProvider: (providerId: AIProviderId) => Promise<void>;
-  updateAIConfig: (patch: Partial<AIConfig>) => Promise<void>;
-  saveApiKey: (providerId: AIProviderId, key: string) => Promise<void>;
+  applyRecognitionSettings: (config: AIConfig, key: string) => Promise<boolean>;
   updateTiming: (patch: Partial<TimingPreferences>) => Promise<void>;
   checkClipboardForMessage: () => Promise<void>;
   dismissClipboardCandidate: () => Promise<void>;
@@ -244,7 +241,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ]);
 
       const keyEntries = await Promise.all(
-        ALL_PROVIDERS.map(async (p) => [p, await loadProviderApiKey(p)] as const)
+        ALL_PROVIDERS.map(async p => [p, await loadProviderApiKey(p, switchProvider(loadedAI, p).baseUrl)] as const)
       );
       const keyMap = Object.fromEntries(keyEntries) as Record<AIProviderId, string>;
 
@@ -650,41 +647,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [changeReminders, reminders, showToast]
   );
 
-  const selectAIProvider = useCallback(
-    async (providerId: AIProviderId) => {
-      const next = switchProvider(aiConfig, providerId);
-      setAIConfig(next);
-      await saveStoredAIConfig(next).catch(() => showToast('服务商配置未能保存'));
-      await triggerHaptic('light');
-    },
-    [aiConfig, showToast]
-  );
-
-  const updateAIConfig = useCallback(
-    async (patch: Partial<AIConfig>) => {
-      const next = { ...aiConfig, ...patch };
-      setAIConfig(next);
-      await saveStoredAIConfig(next).catch(() => showToast('模型配置未能保存'));
-    },
-    [aiConfig, showToast]
-  );
-
-  const saveApiKey = useCallback(
-    async (providerId: AIProviderId, key: string) => {
-      const trimmed = key.trim();
-      try {
-        await saveProviderApiKeyStorage(providerId, trimmed);
-      } catch {
-        showToast('密钥存储失败，请重试');
-        return;
-      }
-      setApiKeys(prev => ({ ...prev, [providerId]: trimmed }));
-      await triggerHaptic('success');
-      showToast(!trimmed ? '已清除该服务商密钥' : Platform.OS === 'web'
-        ? '密钥仅在当前页面有效，刷新后清除' : '密钥已保存至本机安全存储');
-    },
-    [showToast]
-  );
+  const applyRecognitionSettings = useCallback(async (next: AIConfig, key: string) => {
+    const { providerId } = next;
+    const previous = switchProvider(aiConfig, providerId);
+    try {
+      await saveRecognitionSettings(next, key, previous, apiKeys[providerId]);
+    } catch {
+      showToast('识别配置未能保存，请检查本机存储后重试');
+      return false;
+    }
+    setApiKeys(current => ({ ...current, [providerId]: key.trim() }));
+    setAIConfig(next);
+    await triggerHaptic('success');
+    showToast(providerId === 'local_only' ? '已切换为本机识别' : !key.trim() ? '密钥已清除，将使用本机识别'
+      : Platform.OS === 'web' ? '已应用配置，密钥仅在当前页面有效' : '已应用配置，密钥已存入本机安全存储');
+    return true;
+  }, [aiConfig, apiKeys, showToast]);
 
   const persistTiming = useCallback((patch: Partial<TimingPreferences>) => {
     const next = { ...timingRef.current, ...patch };
@@ -757,9 +735,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       clearFilteredNoise,
       importBackup,
       repairNotifications,
-      selectAIProvider,
-      updateAIConfig,
-      saveApiKey,
+      applyRecognitionSettings,
       updateTiming,
       checkClipboardForMessage,
       dismissClipboardCandidate,
@@ -799,9 +775,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       clearFilteredNoise,
       importBackup,
       repairNotifications,
-      selectAIProvider,
-      updateAIConfig,
-      saveApiKey,
+      applyRecognitionSettings,
       updateTiming,
       checkClipboardForMessage,
       dismissClipboardCandidate,

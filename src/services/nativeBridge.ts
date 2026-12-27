@@ -308,9 +308,14 @@ export async function triggerHaptic(
   } catch {}
 }
 
-export async function copyToClipboard(value: string): Promise<void> {
-  await Clipboard.setStringAsync(value);
-  await triggerHaptic('light');
+export async function copyToClipboard(value: string): Promise<boolean> {
+  try {
+    if (!await Clipboard.setStringAsync(value)) return false;
+    await triggerHaptic('light');
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function readClipboardText(): Promise<string> {

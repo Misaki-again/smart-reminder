@@ -173,7 +173,7 @@ export function ReminderEditor({ item, day, initialTitle, onClose }: {
                 <TextInput accessibilityLabel="关键码" style={[field, { flex: 1 }]} placeholder="取件码、金额或车次"
                   placeholderTextColor={p.textMuted} value={keyCode} onChangeText={setCode} />
                 {!!keyCode && <IconButton name="copy-outline" label="复制关键码" color={p.accent}
-                  onPress={async () => { await copyToClipboard(keyCode); showToast('已复制关键码'); }} />}
+                  onPress={async () => showToast(await copyToClipboard(keyCode) ? '已复制关键码' : '复制失败，请允许访问剪贴板')} />}
               </View>
             </>}
           </View>

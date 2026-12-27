@@ -42,7 +42,7 @@ const VALID_RECURRENCES: RecurrenceFrequency[] = [
   'monthly',
 ];
 
-function normalizeBaseUrl(url: string): string {
+export function normalizeBaseUrl(url: string): string {
   let parsed: URL;
   try {
     parsed = new URL(url.trim());
@@ -55,6 +55,22 @@ function normalizeBaseUrl(url: string): string {
     throw new Error('请使用不含密钥和查询参数的 HTTPS 服务地址');
   }
   return parsed.toString().replace(/\/+$/, '');
+}
+
+async function requestCompletion(endpoint: string, options: RequestInit): Promise<Response> {
+  try {
+    return await fetch(endpoint, options);
+  } catch {
+    // Some runtimes include invalid authorization header values in their exception text.
+    throw new Error(options.signal?.aborted ? '连接超时，请稍后再试' : '无法连接识别服务，请检查地址和网络');
+  }
+}
+
+async function readCompletion(response: Response): Promise<string> {
+  const data = await response.json().catch(() => null);
+  const content = data?.choices?.[0]?.message?.content;
+  if (typeof content !== 'string' || !content.trim()) throw new Error('服务没有返回有效消息');
+  return content;
 }
 
 function extractJsonObject(raw: string): Record<string, unknown> | null {
@@ -81,7 +97,7 @@ function extractJsonObject(raw: string): Record<string, unknown> | null {
 
 /**
  * Call configured OpenAI-compatible LLM (DeepSeek / Qwen / Gemini / OpenAI / Custom)
- * with text or screenshot image, injecting user Preference Memory & current local time.
+ * with text or a screenshot, local time and scheduling preferences.
  * Falls back cleanly to the enhanced local NLP engine when unconfigured or offline.
  */
 export async function analyzeSmartMessage(
@@ -177,8 +193,9 @@ ${timingBlock}
 
   try {
     const endpoint = `${normalizeBaseUrl(aiConfig.baseUrl)}/chat/completions`;
-    const response = await fetch(endpoint, {
+    const response = await requestCompletion(endpoint, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${trimmedKey}`,
@@ -198,8 +215,7 @@ ${timingBlock}
       throw new Error('AI 请求失败，HTTP ' + response.status + '，请检查密钥和模型设置');
     }
 
-    const data = await response.json();
-    const content: string = data?.choices?.[0]?.message?.content || '';
+    const content = await readCompletion(response);
     const parsed = extractJsonObject(content);
     if (!parsed || typeof parsed.keep !== 'boolean') {
       throw new Error('AI 返回格式无法解析为 JSON');
@@ -315,8 +331,8 @@ export async function testAIConnection(
   if (aiConfig.providerId === 'local_only') {
     return {
       ok: true,
-      latencyMs: 2,
-      message: '当前为纯本机离线智能引擎模式，数据不出手机，零延迟直接可用。',
+      latencyMs: 0,
+      message: '当前使用本机识别，无需连接云端。',
     };
   }
 
@@ -335,8 +351,9 @@ export async function testAIConnection(
 
   try {
     const endpoint = `${normalizeBaseUrl(aiConfig.baseUrl)}/chat/completions`;
-    const res = await fetch(endpoint, {
+    const res = await requestCompletion(endpoint, {
       method: 'POST',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${trimmedKey}`,
@@ -359,8 +376,7 @@ export async function testAIConnection(
       };
     }
 
-    const json = await res.json();
-    if (!json?.choices?.[0]?.message?.content) throw new Error('服务没有返回有效消息');
+    await readCompletion(res);
     return {
       ok: true,
       latencyMs,

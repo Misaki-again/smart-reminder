@@ -111,3 +111,18 @@ test('remote API keys require HTTPS and error messages do not echo provider resp
   assert.equal(testResult.ok, false);
   assert.doesNotMatch(testResult.message, /private-detail/);
 });
+
+test('neither a transport error nor a malformed success body is echoed to the user', async t => {
+  const sensitive = 'private-synthetic-field';
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw Error(sensitive); });
+  for (const failure of ['transport', 'parse']) {
+    if (failure === 'parse') fetch.mock.mockImplementation(async () => ({
+      ok: true, json: async () => { throw SyntaxError(sensitive); },
+    }));
+    await assert.rejects(analyzeSmartMessage(input, cloud, 'test', [], timing), error =>
+      !error.message.includes(sensitive) && /无法连接|有效消息/.test(error.message));
+    const result = await testAIConnection(cloud, 'test');
+    assert.equal(result.ok, false);
+    assert.ok(!result.message.includes(sensitive));
+  }
+});

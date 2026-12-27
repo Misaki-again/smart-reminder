@@ -1,10 +1,16 @@
-import { formatFriendlyDateTime, getMonthlyDay } from '@/services/localNlpEngine';
+import { formatFriendlyDateTime, getMonthlyDay, RECURRENCE_LABELS } from '@/services/localNlpEngine';
+import { validateDraft, type ReminderDraft } from '@/services/reminderEdits';
+import { invalidTimeHint } from '@/services/timeExpressions';
 import type { AnalysisInput, AnalysisResult, ReminderItem } from '@/types/models';
 
 export function buildReminder(input: AnalysisInput, result: AnalysisResult): ReminderItem {
   const { keep, recurrence, redactInput, ...fields } = result;
   const rawText = redactInput ? '[验证码已隐藏]' : input.text.trim() || result.title;
   const date = result.remindAt ? new Date(result.remindAt) : null;
+  if (keep && result.engine === 'local') {
+    const hint = invalidTimeHint(rawText, input.now ?? new Date());
+    if (hint) throw new Error(hint);
+  }
   if (keep && (!date || !Number.isFinite(date.getTime()) || date.getTime() <= Date.now())) {
     throw new Error('提醒时间已过，请确认日期和时间后重新添加');
   }
@@ -19,6 +25,21 @@ export function buildReminder(input: AnalysisInput, result: AnalysisResult): Rem
     monthlyDay: recurrence === 'monthly' ? getMonthlyDay(rawText) ?? date?.getDate() : undefined,
     createdAt: new Date().toISOString(),
   };
+}
+
+export function buildManualReminder(draft: ReminderDraft): ReminderItem {
+  const error = validateDraft(draft);
+  if (error) throw new Error(error);
+  const { title, rawText, remindAt, recurrence, monthlyDay, ...details } = draft;
+  const due = new Date(remindAt);
+  const item = buildReminder({ text: rawText, sourceApp: '手动新建' }, {
+    ...details, keep: true, title: title.trim(), remindAt,
+    timeLabel: formatFriendlyDateTime(due),
+    recurrence, recurrenceLabel: recurrence === 'none' ? undefined : RECURRENCE_LABELS[recurrence],
+    engine: 'manual', reason: '手动设置的提醒', confidence: 1,
+  });
+  if (recurrence === 'monthly') item.monthlyDay = monthlyDay ?? due.getDate();
+  return item;
 }
 
 export function notificationNote(items: ReminderItem[]): string {

@@ -10,7 +10,7 @@ export type ReminderPriority = 'urgent' | 'high' | 'normal';
 
 export type ReminderStatus = 'pending' | 'ignored' | 'done';
 
-export type AnalysisEngineType = 'llm' | 'local';
+export type AnalysisEngineType = 'llm' | 'local' | 'manual';
 
 export type RecurrenceFrequency =
   | 'none'
@@ -39,6 +39,8 @@ export interface ReminderItem {
   recurrenceLabel?: string;
   /** Original day of month, retained across shorter months. */
   monthlyDay?: number;
+  /** Original due date of this occurrence, kept across temporary snoozes. */
+  recurrenceAnchor?: string;
   /** Pickup code, train/flight code, amount, room number, etc. */
   keyCode?: string;
   location?: string;

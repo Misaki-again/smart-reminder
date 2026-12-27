@@ -44,13 +44,8 @@ function RootNavigator() {
           contentStyle: { backgroundColor: palette.bg },
         }}>
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        <Stack.Screen
-          name="reminder/[id]"
-          options={{
-            presentation: 'modal',
-            headerShown: false,
-          }}
-        />
+        <Stack.Screen name="new" options={{ animation: 'slide_from_bottom' }} />
+        <Stack.Screen name="reminder/[id]" options={{ animation: 'slide_from_bottom' }} />
       </Stack>
       <ToastBanner />
     </>

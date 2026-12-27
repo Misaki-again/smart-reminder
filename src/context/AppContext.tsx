@@ -15,10 +15,7 @@ import { switchProvider, DEFAULT_AI_CONFIG } from '@/constants/providers';
 import { analyzeSmartMessage } from '@/services/aiAnalyzer';
 import {
   buildSmartTitle,
-  computeNextRecurrenceDate,
-  getMonthlyDay,
   formatFriendlyDateTime,
-  RECURRENCE_LABELS,
   resolveChineseSchedule,
 } from '@/services/localNlpEngine';
 import {
@@ -36,7 +33,11 @@ import {
   isLoginOtp,
   parseNaturalLanguageRule,
 } from '@/services/preferenceMemory';
-import { buildReminder, createReminderStore, notificationNote } from '@/services/reminderStore';
+import { minutesFrom } from '@/services/localCalendar';
+import {
+  editOccurrence, finishOccurrence, postpone, restoredTitle, validateDraft, type ReminderDraft,
+} from '@/services/reminderEdits';
+import { buildManualReminder, buildReminder, createReminderStore, notificationNote } from '@/services/reminderStore';
 import {
   loadLastHandledClipboard,
   loadProviderApiKey,
@@ -109,22 +110,7 @@ interface AppContextValue {
   restoreReminder: (id: string) => Promise<void>;
   snoozeReminder: (id: string, minutes: number) => Promise<void>;
   snoozeToDate: (id: string, targetDate: Date, label?: string) => Promise<void>;
-  updateReminder: (
-    id: string,
-    patch: Partial<
-      Pick<
-        ReminderItem,
-        | 'title'
-        | 'rawText'
-        | 'category'
-        | 'priority'
-        | 'recurrence'
-        | 'keyCode'
-        | 'location'
-        | 'remindAt'
-      >
-    >
-  ) => Promise<boolean | undefined>;
+  saveReminder: (draft: ReminderDraft, before?: ReminderItem) => Promise<boolean>;
   deleteReminder: (id: string) => Promise<void>;
   syncReminderToSystem: (id: string) => Promise<void>;
   clearFilteredNoise: () => Promise<void>;
@@ -421,7 +407,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const teachPreferenceFromItem = useCallback(
     async (itemId: string, action: MemoryRuleAction) => {
       const target = reminders.find(r => r.id === itemId);
-      if (!target) return;
+      if (!target || target.rawText === '[验证码已隐藏]' || isLoginOtp(target.rawText)) return;
       const derived = deriveRuleFromItem(target, action);
       const previous = rules.find(r =>
         r.matchField === derived.matchField && r.pattern.toLowerCase() === derived.pattern.toLowerCase()
@@ -447,8 +433,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (target.status === 'ignored') {
           updated.title = buildSmartTitle(target.rawText, category, target.keyCode, target.location);
         }
-        updated.remindAt = schedule.remindAt.toISOString();
-        updated.timeLabel = schedule.timeLabel;
+        if (target.status !== 'pending') {
+          const due = schedule.remindAt > new Date() ? schedule.remindAt : minutesFrom(new Date(), 60);
+          updated.remindAt = due.toISOString();
+          updated.timeLabel = formatFriendlyDateTime(due);
+          updated.completedAt = undefined;
+        }
       }
 
       await changeReminders([{ before: target, after: updated }], '已记住：' + learned.label, {
@@ -503,53 +493,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const completeReminder = useCallback(async (id: string) => {
     const target = reminders.find(r => r.id === id);
-    if (!target) return;
-    const monthlyDay = target.recurrence === 'monthly'
-      ? target.monthlyDay ?? getMonthlyDay(target.rawText) ??
-        (target.remindAt ? new Date(target.remindAt).getDate() : undefined)
-      : undefined;
-    const nextDate = computeNextRecurrenceDate(
-      target.remindAt, target.recurrence ?? 'none', new Date(), monthlyDay
-    );
-    const after: ReminderItem = nextDate ? {
-      ...target, monthlyDay,
-      remindAt: nextDate.toISOString(),
-      timeLabel: formatFriendlyDateTime(nextDate),
-    } : { ...target, status: 'done', completedAt: new Date().toISOString() };
+    if (!target || target.status !== 'pending') return;
+    const after = finishOccurrence(target);
     await changeReminders([{ before: target, after }],
-      nextDate ? '🔁 已打卡，下次为' + after.timeLabel : '已完成该事项',
+      after.status === 'pending' ? '已完成，下次提醒在' + after.timeLabel : '已完成该事项',
       { undoable: true });
   }, [changeReminders, reminders]);
 
   const restoreReminder = useCallback(
     async (id: string) => {
       const target = reminders.find((r) => r.id === id);
-      if (!target) return;
-      const baseDate =
-        target.remindAt && new Date(target.remindAt).getTime() > Date.now()
-          ? new Date(target.remindAt)
-          : resolveChineseSchedule(
-              target.rawText,
-              target.category === 'noise' ? 'task' : target.category,
-              target.priority,
-              timing
-            ).remindAt;
-
-      const restoredCategory =
-        target.category === 'noise' ? 'task' : target.category;
-      const refreshedTitle =
-        target.status === 'ignored' || /(已按偏好静默|营销推送|商业促销广告|已按你的偏好过滤|日常闲聊)/.test(target.title)
-          ? buildSmartTitle(target.rawText, restoredCategory, target.keyCode, target.location)
-          : target.title;
+      if (!target || target.status === 'pending' || target.rawText === '[验证码已隐藏]') return;
+      const category = target.category === 'noise' ? 'task' : target.category;
+      const now = new Date();
+      const previous = new Date(target.remindAt || '');
+      const suggested = previous > now ? previous
+        : resolveChineseSchedule(target.rawText, category, target.priority, timing, now).remindAt;
+      const due = suggested > now ? suggested : minutesFrom(now, 60);
       const updated: ReminderItem = {
         ...target,
-        title: refreshedTitle,
+        title: restoredTitle(target),
         status: 'pending',
-        category: restoredCategory,
-        remindAt: baseDate.toISOString(),
-        timeLabel: formatFriendlyDateTime(baseDate),
+        completedAt: undefined,
+        category,
+        syncedToSystem: undefined,
+        recurrenceAnchor: undefined,
+        remindAt: due.toISOString(),
+        timeLabel: formatFriendlyDateTime(due),
       };
-      await changeReminders([{ before: target, after: updated }], '已恢复到待提醒（' + updated.timeLabel + '）');
+      await changeReminders([{ before: target, after: updated }], '已恢复到待提醒（' + updated.timeLabel + '）', { undoable: true });
     },
     [changeReminders, reminders, timing]
   );
@@ -558,15 +530,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     async (id: string, targetDate: Date, label?: string) => {
       const target = reminders.find(r => r.id === id);
       if (!target) return;
-      if (targetDate.getTime() <= Math.max(Date.now(), Date.parse(target.remindAt || '') || 0)) {
+      const after = postpone(target, targetDate);
+      if (!after) {
         showToast('请选择晚于原提醒和当前时间的日期');
         return;
       }
-      const after: ReminderItem = {
-        ...target, status: 'pending',
-        remindAt: targetDate.toISOString(),
-        timeLabel: formatFriendlyDateTime(targetDate),
-      };
       await changeReminders([{ before: target, after }],
         '⏰ 已延后至 ' + after.timeLabel + (label ? ' (' + label + ')' : ''), { undoable: true });
     },
@@ -586,54 +554,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [reminders, snoozeToDate]
   );
 
-  const updateReminder = useCallback(
-    async (
-      id: string,
-      patch: Partial<
-        Pick<
-          ReminderItem,
-          | 'title'
-          | 'rawText'
-          | 'category'
-          | 'priority'
-          | 'recurrence'
-          | 'keyCode'
-          | 'location'
-          | 'remindAt'
-        >
-      >
-    ) => {
-      const target = reminders.find((r) => r.id === id);
-      if (!target) return;
-
-      const nextRemindAt =
-        patch.remindAt !== undefined ? patch.remindAt : target.remindAt;
-      const nextTimeLabel = nextRemindAt
-        ? formatFriendlyDateTime(new Date(nextRemindAt))
-        : target.timeLabel;
-
-      const nextRecurrence =
-        patch.recurrence !== undefined ? patch.recurrence : target.recurrence;
-      const nextRecurrenceLabel =
-        nextRecurrence && nextRecurrence !== 'none'
-          ? RECURRENCE_LABELS[nextRecurrence]
-          : undefined;
-
-      const updated: ReminderItem = {
-        ...target,
-        ...patch,
-        recurrence: nextRecurrence === 'none' ? undefined : nextRecurrence,
-        recurrenceLabel: nextRecurrenceLabel,
-        monthlyDay: nextRecurrence !== 'monthly' ? undefined
-          : target.recurrence === 'monthly' && target.remindAt === nextRemindAt
-            ? target.monthlyDay ?? getMonthlyDay(target.rawText)
-            : nextRemindAt ? new Date(nextRemindAt).getDate() : undefined,
-        remindAt: nextRemindAt,
-        timeLabel: nextTimeLabel,
-      };
-      return changeReminders([{ before: target, after: updated }], '已保存修改');
+  const saveReminder = useCallback(
+    async (draft: ReminderDraft, before?: ReminderItem) => {
+      const error = validateDraft(draft);
+      if (error) {
+        showToast(error);
+        return false;
+      }
+      try {
+        const after = before ? editOccurrence(before, draft) : buildManualReminder(draft);
+        const message = !before ? '已添加提醒' : before.status === 'pending' ? '已保存修改' : '已恢复提醒';
+        return await changeReminders([{ before, after }], message, { undoable: true });
+      } catch (e) {
+        showToast(e instanceof Error ? e.message : '保存提醒失败');
+        return false;
+      }
     },
-    [changeReminders, reminders]
+    [changeReminders, showToast]
   );
 
   const deleteReminder = useCallback(async (id: string) => {
@@ -753,7 +690,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       restoreReminder,
       snoozeReminder,
       snoozeToDate,
-      updateReminder,
+      saveReminder,
       deleteReminder,
       syncReminderToSystem,
       clearFilteredNoise,
@@ -793,7 +730,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       restoreReminder,
       snoozeReminder,
       snoozeToDate,
-      updateReminder,
+      saveReminder,
       deleteReminder,
       syncReminderToSystem,
       clearFilteredNoise,

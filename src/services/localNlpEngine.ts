@@ -348,21 +348,16 @@ export function resolveChineseSchedule(
   } else if (/(今天|今晚|今日|今早)/.test(text)) {
     hasExplicitDay = true;
   } else {
-    const weekMatch = text.match(/(下周|下星期|本周|这周|每周|每星期|周|星期)([一二三四五六日天])/);
+    const weekMatch = text.match(/(下|本|这|每)?(?:周|星期)([一二三四五六日天])/);
     if (weekMatch) {
-      weekAnchor = true;
-      const prefix = weekMatch[1];
-      const targetDow = WEEKDAY_MAP[weekMatch[2]];
-      const currentDow = now.getDay();
-      let delta = targetDow - currentDow;
-      if (prefix === '下周' || prefix === '下星期') {
-        const daysToNextMonday = ((8 - (currentDow === 0 ? 7 : currentDow)) % 7) || 7;
-        const offsetFromMonday = targetDow === 0 ? 6 : targetDow - 1;
-        delta = daysToNextMonday + offsetFromMonday;
-      } else if (delta < 0) {
-        delta += 7;
-      }
-      base.setDate(base.getDate() + delta);
+      const [, prefix, weekday] = weekMatch;
+      // Monday is the first day. “本周” names a fixed week, even on Sunday.
+      const target = WEEKDAY_MAP[weekday] || 7;
+      const current = now.getDay() || 7;
+      weekAnchor = !prefix || prefix === '每';
+      const delta = target - current;
+      const offset = prefix === '下' || (weekAnchor && delta < 0) ? 7 : 0;
+      base.setDate(base.getDate() + delta + offset);
       hasExplicitDay = true;
     } else if (/月底/.test(text)) {
       const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0);
@@ -379,28 +374,28 @@ export function resolveChineseSchedule(
     return computeNextRecurrenceDate(date.toISOString(), cycle, now, monthlyDay) ?? date;
   }
 
-  // 3. Closing time urgency for parcels
-  const closingMatch = text.match(/(\d{1,2})[:：点](\d{0,2})\s*(?:关门|打烊|下班|结束营业)/);
-  if (closingMatch && category === 'parcel') {
-    const closeH = parseInt(closingMatch[1], 10);
-    const closeM = closingMatch[2] ? parseInt(closingMatch[2], 10) : 0;
-    const closeTime = new Date(base);
-    closeTime.setHours(closeH, closeM, 0, 0);
-    closeTime.setTime(firstOccurrence(closeTime).getTime());
-    const preferred = new Date(closeTime);
-    preferred.setHours(timing.parcelDefaultHour, timing.parcelDefaultMinute, 0, 0);
-    const ninetyBefore = new Date(closeTime.getTime() - 90 * 60000);
-    let chosen = preferred.getTime() < ninetyBefore.getTime() ? preferred : ninetyBefore;
-    if (chosen.getTime() <= now.getTime()) {
-      if (closeTime.getTime() > now.getTime() + 15 * 60000) {
-        chosen = new Date(now.getTime() + 10 * 60000);
-      } else {
-        chosen = new Date(base);
-        chosen.setDate(chosen.getDate() + 1);
-        chosen.setHours(10, 0, 0, 0);
-      }
+  // Match the clock next to “关门”, even if the message also gives an opening time.
+  const closing = category === 'parcel' && clockParts(text, true);
+  if (closing) {
+    const localClose = new Date(base);
+    localClose.setHours(closing.hour, closing.minute, 0, 0);
+    const closeTime = firstOccurrence(localClose);
+    const closed = closeTime <= now;
+    if (closed && hasExplicitDay) {
+      return { remindAt: closeTime, timeLabel: formatFriendlyDateTime(closeTime, now) + ' (已关门)' };
     }
-    const finalDate = applyQuietHours(chosen, priority, timing, now);
+    if (closed) closeTime.setDate(closeTime.getDate() + 1);
+    const preferred = new Date(closeTime);
+    preferred.setHours(closed ? 10 : timing.parcelDefaultHour, closed ? 0 : timing.parcelDefaultMinute, 0, 0);
+    const latest = closeTime.getTime() - 90 * 60000;
+    let chosen = new Date(Math.min(preferred.getTime(), latest));
+    if (chosen <= now) {
+      const remaining = closeTime.getTime() - now.getTime();
+      const delay = remaining > 15 * 60000 ? 10 * 60000 : Math.min(60000, remaining / 2);
+      chosen = new Date(now.getTime() + delay);
+    }
+    const quiet = applyQuietHours(chosen, priority, timing, now);
+    const finalDate = quiet < closeTime ? quiet : chosen;
     return {
       remindAt: finalDate,
       timeLabel: `${formatFriendlyDateTime(finalDate, now)} (关门前取件)`,
@@ -469,7 +464,8 @@ export function resolveChineseSchedule(
     }
   }
 
-  const adjusted = applyQuietHours(firstOccurrence(fallback), priority, timing, now);
+  const first = firstOccurrence(fallback);
+  const adjusted = dayDistance(now, first) < 0 ? first : applyQuietHours(first, priority, timing, now);
   return {
     remindAt: adjusted,
     timeLabel: formatFriendlyDateTime(adjusted, now),

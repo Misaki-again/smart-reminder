@@ -108,3 +108,48 @@ test('late completion skips missed cycles and keeps month-end anchors', () => {
   assert.equal(finishOccurrence(feb, new Date('2027-04-02T18:00')).remindAt, iso('2027-04-30T12:00'));
   assert.equal(finishOccurrence(base, friday).status, 'done');
 });
+
+test('pickup respects the closing clock even when another time appears first', () => {
+  const pickup = (text, now) => new Date(analyzeWithLocalEngine({ text: '快递已到，' + text, now }, [], timing).remindAt);
+  assert.deepEqual(pickup('晚上9点关门', friday), new Date(2026, 11, 25, 18, 30));
+  assert.deepEqual(pickup('上午10点开门，晚八点半打烊', friday), new Date(2026, 11, 25, 18, 30));
+  const late = new Date(2026, 11, 25, 20, 52);
+  const urgent = pickup('21:00关门', late);
+  assert.ok(urgent > late && urgent < new Date(2026, 11, 25, 21));
+  const closed = new Date(2026, 11, 25, 21, 30);
+  assert.ok(pickup('今天21:00关门', closed) < closed);
+  assert.equal(dayKey(pickup('21:00关门', closed)), '2026-12-26');
+});
+
+test('an explicit weekday in this week never silently becomes next week', () => {
+  const dateFor = (text, now) => fromLocalTime(suggestReminder(text, now, timing).time);
+  const sunday = new Date(2026, 11, 27, 9);
+  assert.deepEqual(dateFor('本周一上午十点交表', friday), new Date(2026, 11, 21, 10));
+  assert.deepEqual(dateFor('这周五下午三点开会', sunday), new Date(2026, 11, 25, 15));
+  assert.deepEqual(dateFor('本周日上午八点跑步', sunday), new Date(2026, 11, 27, 8));
+  assert.deepEqual(dateFor('下周一上午十点交表', sunday), new Date(2026, 11, 28, 10));
+  assert.deepEqual(dateFor('周一上午十点交表', friday), new Date(2026, 11, 28, 10));
+  assert.deepEqual(dateFor('本周日中午十二点吃饭', friday), new Date(2026, 11, 27, 12));
+  assert.ok(dateFor('2026年12月23日交表', friday) < friday);
+  for (const text of ['每月0号房租', '每月32日交表']) assert.match(suggestReminder(text, friday, timing).error, /日期/);
+});
+
+test('editing the clock in a short month preserves the intended monthly day', () => {
+  const february = { ...base, recurrence: 'monthly', monthlyDay: 31, status: 'pending',
+    remindAt: iso('2027-02-28T12:00'), recurrenceLabel: '每月31日' };
+  const edit = date => editOccurrence(february, { ...base, recurrence: 'monthly', remindAt: iso(date) }, friday);
+  const later = edit('2027-02-28T17:00');
+  assert.equal(later.monthlyDay, 31);
+  assert.equal(finishOccurrence(later, new Date(later.remindAt)).remindAt, iso('2027-03-31T17:00'));
+  assert.equal(edit('2027-02-27T17:00').monthlyDay, 27);
+});
+
+test('a weekend snooze on a weekday task can still be renamed without changing the series', () => {
+  const original = { ...base, status: 'pending', recurrence: 'weekdays', remindAt: iso('2026-12-25T17:00') };
+  const snoozed = postpone(original, new Date('2026-12-26T10:00'), friday);
+  const renamed = { ...base, title: '周记', recurrence: 'weekdays', remindAt: snoozed.remindAt };
+  assert.equal(validateDraft(renamed, friday, snoozed), undefined);
+  assert.match(validateDraft({ ...renamed, remindAt: iso('2026-12-27T10:00') }, friday, snoozed), /周一/);
+  const edited = editOccurrence(snoozed, renamed, friday);
+  assert.equal(finishOccurrence(edited, new Date(edited.remindAt)).remindAt, iso('2026-12-28T17:00'));
+});

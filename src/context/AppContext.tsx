@@ -596,7 +596,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const saveReminder = useCallback(
     async (draft: ReminderDraft, before?: ReminderItem) => {
-      const error = validateDraft(draft);
+      const error = validateDraft(draft, new Date(), before);
       if (error) {
         showToast(error);
         return false;

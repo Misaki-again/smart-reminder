@@ -80,7 +80,7 @@ export function ReminderEditor({ item, day, initialTitle, onClose }: {
     item.category !== category || (item.recurrence || 'none') !== recurrence || item.priority !== priority ||
     draft.keyCode !== item.keyCode || draft.location !== item.location);
   const error = (!manualTime && suggestion.error) || (!due && '请检查日期和时间，使用 24 小时制') ||
-    (title.trim() ? validateDraft(draft, now) : undefined);
+    (title.trim() ? validateDraft(draft, now, item) : undefined);
   const close = () => onClose ? onClose(false) : router.canGoBack() ? router.back() : router.replace('/');
   const canSave = !saving && !!title.trim() && !error;
   const save = async () => {

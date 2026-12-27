@@ -1,4 +1,4 @@
-import { minutesFrom, toLocalTime, type LocalTime } from '@/services/localCalendar';
+import { dayKey, minutesFrom, toLocalTime, type LocalTime } from '@/services/localCalendar';
 import {
   buildSmartTitle, computeNextRecurrenceDate, detectCategory, detectRecurrence, extractKeyCodeAndLocation,
   formatFriendlyDateTime, getMonthlyDay, RECURRENCE_LABELS, resolveChineseSchedule,
@@ -24,7 +24,7 @@ export function suggestReminder(text: string, now: Date, timing: TimingPreferenc
   return { category, recurrence, timed, time, error, ...extractKeyCodeAndLocation(text) };
 }
 
-export function validateDraft(draft: ReminderDraft, now = new Date()): string | undefined {
+export function validateDraft(draft: ReminderDraft, now = new Date(), original?: ReminderItem): string | undefined {
   if (!draft.title.trim()) return '请填写提醒内容';
   if ([draft.title, draft.rawText, draft.location, draft.keyCode].some(value => value && isLoginOtp(value))) {
     return '请移除登录验证码，避免保存在提醒中';
@@ -32,7 +32,9 @@ export function validateDraft(draft: ReminderDraft, now = new Date()): string | 
   const date = new Date(draft.remindAt);
   if (!Number.isFinite(date.getTime())) return '请检查日期和时间';
   if (date <= now) return '提醒时间已过，请重新选择';
-  if (draft.recurrence === 'weekdays' && [0, 6].includes(date.getDay())) {
+  const unchangedSnooze = original?.recurrence === 'weekdays' && original.recurrenceAnchor &&
+    original.remindAt === draft.remindAt;
+  if (draft.recurrence === 'weekdays' && !unchangedSnooze && [0, 6].includes(date.getDay())) {
     return '工作日提醒请选择周一至周五';
   }
 }
@@ -75,6 +77,8 @@ export function editOccurrence(item: ReminderItem, draft: ReminderDraft, now = n
   const { recurrence, remindAt } = draft;
   const due = new Date(remindAt);
   const samePlan = (item.recurrence || 'none') === recurrence && item.remindAt === remindAt;
+  const sameMonthlyDate = item.recurrence === 'monthly' && item.remindAt &&
+    dayKey(new Date(item.remindAt)) === dayKey(due);
   const sameCopy = item.remindAt === remindAt && item.title === draft.title && item.rawText === draft.rawText &&
     item.location === draft.location && item.keyCode === draft.keyCode;
   return {
@@ -85,7 +89,7 @@ export function editOccurrence(item: ReminderItem, draft: ReminderDraft, now = n
     recurrenceLabel: recurrence === 'none' ? undefined : samePlan && item.recurrenceLabel
       ? item.recurrenceLabel : RECURRENCE_LABELS[recurrence],
     recurrenceAnchor: samePlan ? item.recurrenceAnchor : undefined,
-    monthlyDay: recurrence === 'monthly' ? samePlan ? planDay(item) : due.getDate() : undefined,
+    monthlyDay: recurrence === 'monthly' ? sameMonthlyDate ? planDay(item) : due.getDate() : undefined,
     timeLabel: item.remindAt === remindAt ? item.timeLabel : formatFriendlyDateTime(due, now),
     syncedToSystem: sameCopy ? item.syncedToSystem : undefined,
   };

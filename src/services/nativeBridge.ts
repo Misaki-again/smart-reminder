@@ -347,30 +347,3 @@ export async function readClipboardText(): Promise<string> {
     return '';
   }
 }
-
-export async function exportJsonBackup(
-  payload: unknown
-): Promise<{ ok: boolean; message: string }> {
-  const jsonText = JSON.stringify(payload, null, 2);
-  if (Platform.OS === 'web' && typeof document !== 'undefined') {
-    try {
-      const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `smart-reminder-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      return { ok: true, message: '已导出完整 JSON 备份文件（含所有提醒与偏好记忆）' };
-    } catch {}
-  }
-
-  await Clipboard.setStringAsync(jsonText);
-  await triggerHaptic('success');
-  return {
-    ok: true,
-    message: '已将完整 JSON 备份复制到剪贴板，可粘贴到苹果备忘录保存',
-  };
-}

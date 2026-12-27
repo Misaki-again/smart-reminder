@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { BackupSettings } from '@/components/BackupSettings';
 import { NotificationSettings } from '@/components/NotificationSettings';
 import { AI_PROVIDER_PRESETS } from '@/constants/providers';
 import { useSmartRemind } from '@/context/AppContext';
@@ -47,7 +48,6 @@ export default function SettingsScreen() {
     updateAIConfig,
     saveApiKey,
     updateTiming,
-    backupDataNow,
     showToast,
   } = useSmartRemind();
 
@@ -112,7 +112,7 @@ export default function SettingsScreen() {
               { backgroundColor: palette.surface, borderColor: palette.border },
             ]}>
             <Text style={[styles.sectionTitle, { color: palette.text }]}>
-              外观与数据
+              外观主题
             </Text>
             <View
               style={[
@@ -144,24 +144,9 @@ export default function SettingsScreen() {
               })}
             </View>
 
-            <Pressable
-              onPress={backupDataNow}
-              style={[
-                styles.backupBtn,
-                {
-                  backgroundColor: palette.surfaceSoft,
-                  borderColor: palette.border,
-                },
-              ]}>
-              <Ionicons
-                name="download-outline"
-                size={16}
-                color={palette.text}
-              />
-              <Text style={[styles.backupBtnText, { color: palette.text }]}>
-                导出提醒与偏好 (JSON)
-              </Text>
-            </Pressable>
+            <View style={{ borderTopWidth: 1, borderColor: palette.border, marginTop: 16, paddingTop: 8 }}>
+              <BackupSettings />
+            </View>
           </View>
 
           {/* 1. Visual AI Brain Configuration */}
@@ -563,20 +548,6 @@ const styles = StyleSheet.create({
   },
   themeBtnText: {
     fontSize: 12.5,
-  },
-  backupBtn: {
-    marginTop: 10,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    paddingVertical: 11,
-    borderRadius: 12,
-    borderWidth: 1,
-  },
-  backupBtnText: {
-    fontSize: 13,
-    fontWeight: '600',
   },
   providerList: {
     gap: 8,

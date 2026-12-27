@@ -13,6 +13,7 @@ import { AppState, Platform, useColorScheme } from 'react-native';
 
 import { AppPalette, getAppPalette } from '@/constants/palette';
 import { switchProvider, DEFAULT_AI_CONFIG } from '@/constants/providers';
+import { planImport, type Backup, type ImportOptions } from '@/services/backup';
 import {
   existingMessages, messageKey, prepareBatch, shortcutInput, validateCapture, type ReviewRow,
 } from '@/services/captureReview';
@@ -25,7 +26,6 @@ import {
 import {
   cancelReminderNotification,
   configureNotificationsOnce,
-  exportJsonBackup,
   getNotificationRepairs,
   readClipboardText,
   scheduleReminderNotification,
@@ -117,7 +117,7 @@ interface AppContextValue {
   deleteReminder: (id: string) => Promise<void>;
   syncReminderToSystem: (id: string) => Promise<void>;
   clearFilteredNoise: () => Promise<void>;
-  backupDataNow: () => Promise<void>;
+  importBackup: (backup: Backup, options: ImportOptions) => Promise<string>;
   repairNotifications: () => Promise<void>;
 
   selectAIProvider: (providerId: AIProviderId) => Promise<void>;
@@ -218,13 +218,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const rulesRef = useRef<PreferenceRule[]>([]);
   const ruleWrites = useRef(Promise.resolve());
+  const timingRef = useRef(DEFAULT_TIMING_PREFERENCES);
+  const timingWrites = useRef(Promise.resolve());
   const changeRules = useCallback((change: (current: PreferenceRule[]) => PreferenceRule[]) => {
     const next = change(rulesRef.current);
     rulesRef.current = next;
     setRules(next);
-    ruleWrites.current = ruleWrites.current
-      .then(() => saveStoredRules(next))
-      .catch(() => showToast('偏好修改仅在本次使用期间有效，写入失败'));
+    const write = ruleWrites.current.then(() => saveStoredRules(next));
+    ruleWrites.current = write.catch(() => showToast('偏好修改仅在本次使用期间有效，写入失败'));
+    return write.then(() => true, () => false);
   }, [showToast]);
 
   // Hydrate persistent state
@@ -248,6 +250,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       store.hydrate(loadedReminders);
       rulesRef.current = loadedRules;
       setRules(loadedRules);
+      timingRef.current = loadedTiming;
       setTiming(loadedTiming);
       setAIConfig(loadedAI);
       setApiKeys(keyMap);
@@ -617,18 +620,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [changeReminders, reminders]);
 
-  const backupDataNow = useCallback(async () => {
-    const payload = {
-      app: 'smart-reminder',
-      exportedAt: new Date().toISOString(),
-      reminders,
-      preferenceRules: rules,
-      timingPreferences: timing,
-    };
-    const res = await exportJsonBackup(payload);
-    showToast(res.message);
-  }, [reminders, rules, showToast, timing]);
-
   const syncReminderToSystem = useCallback(
     async (id: string) => {
       const target = reminders.find((r) => r.id === id);
@@ -682,15 +673,40 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
-  const updateTiming = useCallback(
-    async (patch: Partial<TimingPreferences>) => {
-      const next = { ...timing, ...patch };
-      setTiming(next);
-      await saveStoredTiming(next).catch(() => showToast('时间偏好未能保存'));
-      await triggerHaptic('light');
-    },
-    [showToast, timing]
-  );
+  const persistTiming = useCallback((patch: Partial<TimingPreferences>) => {
+    const next = { ...timingRef.current, ...patch };
+    timingRef.current = next;
+    setTiming(next);
+    if (patch.autoDetectClipboard === false) setClipboardCandidate(null);
+    const write = timingWrites.current.then(() => saveStoredTiming(next));
+    timingWrites.current = write.catch(() => showToast('时间偏好未能保存'));
+    return write.then(() => true, () => false);
+  }, [showToast]);
+
+  const updateTiming = useCallback(async (patch: Partial<TimingPreferences>) => {
+    if (await persistTiming(patch)) await triggerHaptic('light');
+  }, [persistTiming]);
+
+  const importBackup = useCallback(async (backup: Backup, options: ImportOptions) => {
+    const plan = planImport(backup, store.snapshot(), rulesRef.current);
+    let missing = 0;
+    if (plan.reminders.length) {
+      const canSchedule = options.notifications && timingRef.current.autoSchedulePush;
+      const { saved } = await store.commit(plan.reminders.map(after => ({
+        after,
+        keepNotification: after.id.startsWith('seed-'),
+      })), canSchedule, timingRef.current.hideNotificationDetails);
+      if (canSchedule) missing = saved.filter(item => item.status === 'pending' && !item.id.startsWith('seed-') &&
+        !!item.remindAt && Date.parse(item.remindAt) > Date.now() + 2000 && !item.notificationId).length;
+    }
+    // Recheck conflicts after awaiting native permissions or reminder writes.
+    const additions = options.rules ? planImport(backup, [], rulesRef.current).preferenceRules : [];
+    const rulesOK = !additions.length || await changeRules(current => [...current, ...additions]);
+    const timingOK = !options.timing || !backup.timingPreferences || await persistTiming(backup.timingPreferences);
+    const summary = '已导入 ' + plan.reminders.length + ' 条提醒和 ' + additions.length + ' 条规则。';
+    const warning = rulesOK && timingOK ? '' : '部分偏好仅本次有效，请检查存储空间。';
+    return summary + warning + (missing ? missing + ' 条通知未排入系统，请在通知设置中检查。' : '');
+  }, [changeRules, persistTiming, store]);
 
   const value = useMemo<AppContextValue>(
     () => ({
@@ -726,7 +742,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       deleteReminder,
       syncReminderToSystem,
       clearFilteredNoise,
-      backupDataNow,
+      importBackup,
       repairNotifications,
       selectAIProvider,
       updateAIConfig,
@@ -768,7 +784,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       deleteReminder,
       syncReminderToSystem,
       clearFilteredNoise,
-      backupDataNow,
+      importBackup,
       repairNotifications,
       selectAIProvider,
       updateAIConfig,

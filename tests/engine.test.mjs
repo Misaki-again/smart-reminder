@@ -16,7 +16,7 @@ import {
   parseNaturalLanguageRule,
 } from '../src/services/preferenceMemory.ts';
 
-const FIXED_NOW = new Date('2026-12-26T14:00:00+08:00'); // Saturday 14:00
+const FIXED_NOW = new Date(2026, 11, 26, 14, 0, 0); // Saturday 14:00 local time
 
 test('keeps parcel pickup SMS, extracts pickup code & station location, and schedules evening reminder', () => {
   const res = analyzeWithLocalEngine(
@@ -189,7 +189,7 @@ test('subtracts meeting lead time and defers quiet-hours non-urgent tasks to mor
   assert.equal(meeting.remindAt.getHours(), 14);
   assert.equal(meeting.remindAt.getMinutes(), 45);
 
-  const lateNow = new Date('2026-12-26T23:20:00+08:00');
+  const lateNow = new Date(2026, 11, 26, 23, 20, 0);
   const lateTask = resolveChineseSchedule(
     '记得买洗衣液',
     'task',
@@ -230,7 +230,7 @@ test('detects recurring reminders and computes next cycle date accurately', () =
   assert.equal(monthly.keyCode, '¥4500');
 
   // Completing a weekday task on Friday rolls over to Monday (skipping Sat/Sun)
-  const fri = new Date('2026-12-25T10:00:00+08:00');
+  const fri = new Date(2026, 11, 25, 10, 0, 0);
   const nextWeekday = computeNextRecurrenceDate(fri.toISOString(), 'weekdays', fri);
   assert.ok(nextWeekday);
   assert.equal(nextWeekday.getDay(), 1); // Monday
@@ -243,9 +243,9 @@ test('splits multi-line batch chat bursts, classifies timeline buckets, and sugg
   assert.equal(lines.length, 3);
 
   const soonIso = new Date(FIXED_NOW.getTime() + 45 * 60000).toISOString();
-  const todayEveningIso = new Date('2026-12-26T20:00:00+08:00').toISOString();
-  const tomorrowIso = new Date('2026-12-27T10:00:00+08:00').toISOString();
-  const nextWeekIso = new Date('2026-12-30T10:00:00+08:00').toISOString();
+  const todayEveningIso = new Date(2026, 11, 26, 20, 0, 0).toISOString();
+  const tomorrowIso = new Date(2026, 11, 27, 10, 0, 0).toISOString();
+  const nextWeekIso = new Date(2026, 11, 30, 10, 0, 0).toISOString();
 
   assert.equal(getTimelineBucket(soonIso, FIXED_NOW), 'soon');
   assert.equal(getTimelineBucket(todayEveningIso, FIXED_NOW), 'today');

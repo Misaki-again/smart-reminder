@@ -29,8 +29,10 @@ after(async () => {
   server?.close();
 });
 
-async function openApp(t, path = '/', width = 390) {
-  const page = await browser.newPage({ viewport: { width, height: 844 }, locale: 'zh-CN', timezoneId: 'Asia/Shanghai' });
+async function openApp(t, path = '/', width = 390, {
+  timezoneId = 'Asia/Shanghai', now = '2026-12-25T09:00:00+08:00', offset = -480,
+} = {}) {
+  const page = await browser.newPage({ viewport: { width, height: 844 }, locale: 'zh-CN', timezoneId });
   const errors = [];
   const external = [];
   page.setDefaultTimeout(35000);
@@ -41,14 +43,14 @@ async function openApp(t, path = '/', width = 390) {
     external.push(url.origin);
     return route.abort();
   });
-  await page.clock.setFixedTime(new Date('2026-12-25T09:00:00+08:00'));
+  await page.clock.setFixedTime(new Date(now));
   t.after(async () => {
     await page.close();
     assert.deepEqual(errors, []);
     assert.deepEqual(external, [], 'offline features should not send network requests');
   });
   await page.goto(origin + path);
-  assert.equal(await page.evaluate(() => new Date().getTimezoneOffset()), -480, 'fixtures use UTC+8');
+  assert.equal(await page.evaluate(() => new Date().getTimezoneOffset()), offset, 'fixture time zone');
   const text = value => page.getByText(value, { exact: true }).filter({ visible: true }).first();
   const label = value => page.getByLabel(value, { exact: true }).filter({ visible: true }).first();
   const click = value => text(value).click();
@@ -277,4 +279,207 @@ test('connection tests use only a draft, credentials clear on address changes an
   await wait('正在使用 · 本机识别');
   assert.equal(await credential.inputValue(), '');
   assert.equal(requests.length, 1);
+});
+
+test('weekly plans preview upcoming dates, project read-only rows and track skip, undo and completion', async t => {
+  const { page, text, label, click, wait, items } = await openApp(t, '/new', 320);
+  const title = '每周一、三、五晚上七点跑步';
+  await label('提醒内容').fill(title);
+  await wait('每周一、三、五 · 后续提醒');
+  await wait('2027年1月1日');
+  for (const day of ['一', '三', '五']) assert.equal(await label('每周' + day).getAttribute('aria-checked'), 'true');
+  await click('添加');
+  await label('查看 ' + title).waitFor();
+  assert.equal((await items()).length, 1);
+  assert.deepEqual((await items())[0].weeklyDays, [1, 3, 5]);
+  await label('2026-12-28，0 条待办，预计 1 条').click();
+  await wait('预计 19:00');
+  assert.equal(await page.getByRole('checkbox', { name: /^完成本次/ }).count(), 0);
+  await label('预计 19:00，' + title + '，查看原提醒').click();
+  await label('选择日期 2026-12-25').waitFor();
+  await click('取消');
+  await click('近 7 天');
+  await wait('预计的 2 次提醒');
+  assert.equal(await page.getByRole('checkbox', { name: /^完成本次/ }).count(), 1);
+  await label('延后或更多操作 ' + title).click();
+  await click('跳过本次');
+  await wait('已跳过本次');
+  assert.equal((await items())[0].remindAt, '2026-12-28T11:00:00.000Z');
+  assert.equal((await items())[0].occurrenceHistory[0].action, 'skipped');
+  await click('撤销');
+  await label('2026-12-25，1 条待办').waitFor();
+  assert.equal((await items())[0].occurrenceHistory, undefined);
+  await label('完成本次 ' + title).click();
+  await wait('已完成 1');
+  assert.equal((await items())[0].occurrenceHistory[0].action, 'done');
+  await page.reload();
+  await click('已完成 1');
+  await label('今天 09:00 完成，' + title + '，查看原提醒').click();
+  await label('查看周期记录').click();
+  await text('计划提醒于今天 19:00').waitFor();
+  await click('跳过本次');
+  await page.waitForURL(origin + '/');
+  await wait('已跳过本次');
+  const [result] = await items();
+  assert.equal(result.remindAt, '2026-12-30T11:00:00.000Z');
+  assert.deepEqual(result.occurrenceHistory.map(row => row.action), ['skipped', 'done']);
+  assert.equal((await items()).length, 1);
+});
+
+test('manual weekday selection and intervals validate edits, survive reload and clear on conversion to once', async t => {
+  const { page, label, click, wait, items } = await openApp(t, '/new');
+  await label('提醒内容').fill('整理书架');
+  await click('每周');
+  await label('每周五').click();
+  await wait('请至少选择一个重复的星期');
+  assert.ok(await page.getByRole('button', { name: '添加', exact: true }).isDisabled());
+  await label('每周一').click();
+  await label('每周三').click();
+  await label('选择日期 2026-12-28').waitFor();
+  await label('间隔数值').fill('0');
+  await wait('重复间隔应在');
+  await label('间隔数值').fill('2');
+  await wait('每2周的周一、三 · 后续提醒');
+  await wait('2027年1月11日');
+  await click('添加');
+  await wait('我的提醒');
+  await page.reload();
+  await label('查看 整理书架').click();
+  await wait('每2周的周一、三');
+  assert.equal(await label('间隔数值').inputValue(), '2');
+  await label('每周三').click();
+  await label('延长间隔').click();
+  await click('保存');
+  await page.waitForURL(origin + '/');
+  assert.deepEqual((await items())[0].weeklyDays, [1]);
+  assert.equal((await items())[0].repeatEvery, 3);
+  await label('查看 整理书架').click();
+  await click('单次');
+  await click('保存');
+  await page.waitForURL(origin + '/');
+  const [result] = await items();
+  for (const field of ['recurrence', 'weeklyDays', 'repeatEvery', 'recurrenceLabel']) assert.equal(result[field], undefined);
+});
+
+test('batch review shows the repeat pattern and a new-device import retains the schedule and its history', async t => {
+  const { page, label, click, wait, items } = await openApp(t, '/capture', 360);
+  const title = '隔天晚上八点浇花';
+  await click('批量导入');
+  await label('输入批量消息').fill(title + '\n每年2月29日早上九点庆生');
+  await click('分析并预览');
+  await wait('每2天 · 今天 20:00');
+  await wait('每年2月29日 · 2027年2月28日 09:00');
+  await click('确认保存 2 条');
+  await wait('最近保存 · 2');
+  await label('完成本次 ' + title).click();
+  await wait('下次提醒');
+  await page.goto(origin + '/settings');
+  const download = page.waitForEvent('download');
+  await click('导出备份');
+  const data = await readFile(await (await download).path(), 'utf8');
+  assert.equal(JSON.parse(data).version, 3);
+  const original = await items();
+  const second = await openApp(t, '/settings');
+  const picker = second.page.waitForEvent('filechooser');
+  await second.click('导入备份');
+  await (await picker).setFiles({ name: 'repeat.json', mimeType: 'application/json', buffer: Buffer.from(data) });
+  await second.wait('可新增 2 条记录');
+  assert.equal((await second.items()).length, 0);
+  await second.click('确认导入');
+  await second.wait('已导入 2 条提醒');
+  const restored = await second.items();
+  assert.deepEqual(restored[0].occurrenceHistory, original[0].occurrenceHistory);
+  assert.equal(restored[0].repeatEvery, 2);
+  assert.equal(restored[1].monthlyDay, 29);
+  await second.page.goto(origin + '/');
+  await second.label('查看 ' + title).click();
+  await second.wait('完成 1 · 跳过 0');
+  await second.wait('每2天 · 后续提醒');
+});
+
+test('a custom snooze only moves this occasion, previews the following alert and supports undo', async t => {
+  const { page, label, click, wait, items } = await openApp(t, '/new', 320);
+  const title = '每天上午十点喝水';
+  await label('提醒内容').fill(title);
+  await click('添加');
+  await label('延后或更多操作 ' + title).click();
+  await click('自选时间');
+  await label('选择日期 2026-12-26').click();
+  await label('2026-12-25').click();
+  await wait('请选择晚于原提醒');
+  assert.ok(await page.getByRole('button', { name: '确认延后' }).isDisabled());
+  await label('选择日期 2026-12-25').click();
+  await label('2026-12-26').click();
+  await label('小时').fill('18');
+  await label('分钟').fill('40');
+  await wait('下一次预计在后天 10:00');
+  await click('确认延后');
+  await wait('已延后至 明天 18:40');
+  assert.equal((await items())[0].recurrenceAnchor, '2026-12-25T02:00:00.000Z');
+  await label('完成本次 ' + title).click();
+  await wait('下次提醒在后天 10:00');
+  assert.equal((await items())[0].remindAt, '2026-12-27T02:00:00.000Z');
+  await click('撤销');
+  await wait('18:40');
+  assert.equal((await items())[0].remindAt, '2026-12-26T10:40:00.000Z');
+});
+
+test('deleting a series warns about its history, can be cancelled and is reversible', async t => {
+  const { label, click, wait, items } = await openApp(t, '/new');
+  const title = '每周末早上八点去公园';
+  await label('提醒内容').fill(title);
+  await click('添加');
+  await label('完成本次 ' + title).click();
+  await wait('已完成 1');
+  const [before] = await items();
+  await label('延后或更多操作 ' + title).click();
+  await click('删除整条');
+  await wait('同时删除 1 条周期记录');
+  await click('取消');
+  assert.deepEqual(await items(), [before]);
+  await click('删除整条');
+  await click('确认删除');
+  await wait('已删除该条记录');
+  assert.deepEqual(await items(), []);
+  await click('撤销');
+  await wait('已完成 1');
+  assert.deepEqual(await items(), [before]);
+});
+
+test('changing an invalid interval keeps the typed clock and resetting recognition restores the rule', async t => {
+  const { page, label, click, wait, items } = await openApp(t, '/new');
+  await label('提醒内容').fill('每366天晚上八点跑步');
+  await wait('重复间隔应在');
+  assert.equal(await label('间隔数值').inputValue(), '366');
+  assert.ok(await page.getByRole('button', { name: '添加', exact: true }).isDisabled());
+  await label('间隔数值').fill('2');
+  await wait('每2天 · 后续提醒');
+  await click('恢复自动识别');
+  await wait('重复间隔应在');
+  await label('间隔数值').fill('3');
+  await wait('每3天 · 后续提醒');
+  await click('添加');
+  await wait('我的提醒');
+  const [result] = await items();
+  assert.equal(result.remindAt, '2026-12-25T12:00:00.000Z');
+  assert.equal(result.repeatEvery, 3);
+});
+
+test('on a spring clock change the editor, persisted schedule and next occurrence agree', async t => {
+  const { page, label, click, wait, items } = await openApp(t, '/new', 390, {
+    timezoneId: 'America/Los_Angeles', now: '2027-03-14T00:30:00-08:00', offset: 480,
+  });
+  const title = '每天凌晨两点半跑步';
+  await label('提醒内容').fill(title);
+  await wait('夏令时切换日顺延，之后恢复 02:30');
+  assert.equal(await label('小时').inputValue(), '03');
+  await click('添加');
+  await label('查看 ' + title).waitFor();
+  assert.equal((await items())[0].remindAt, '2027-03-14T10:30:00.000Z');
+  assert.equal((await items())[0].recurrenceClock, '02:30');
+  await page.reload();
+  await label('完成本次 ' + title).click();
+  await wait('已完成 1');
+  assert.equal((await items())[0].remindAt, '2027-03-15T09:30:00.000Z');
+  assert.equal((await items())[0].recurrenceClock, undefined);
 });

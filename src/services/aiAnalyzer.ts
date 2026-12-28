@@ -4,7 +4,9 @@ import {
   detectRecurrence,
   formatFriendlyDateTime,
   RECURRENCE_LABELS,
+  resolveChineseSchedule,
 } from '@/services/localNlpEngine';
+import { invalidTimeHint } from '@/services/timeExpressions';
 import {
   applyQuietHours,
   buildTimingPrompt,
@@ -40,6 +42,7 @@ const VALID_RECURRENCES: RecurrenceFrequency[] = [
   'weekdays',
   'weekly',
   'monthly',
+  'yearly',
 ];
 
 export function normalizeBaseUrl(url: string): string {
@@ -163,7 +166,7 @@ ${timingBlock}
   "senderTag": string, // 发送方或来源简称（如 "菜鸟驿站"、"老张"、"招商银行"，无则 ""）
   "category": "parcel" | "schedule" | "finance" | "travel" | "task" | "noise",
   "priority": "urgent" | "high" | "normal",
-  "recurrence": "none" | "daily" | "weekdays" | "weekly" | "monthly",
+  "recurrence": "none" | "daily" | "weekdays" | "weekly" | "monthly" | "yearly",
   "remindAt": string | null, // 若 keep=true，给出最合理的提醒触发时间（ISO 8601 格式）；若 keep=false 则为 null
   "keyCode": string, // 提取的关键凭证（如取件码 "5-2-3041"、车次检票口 "G7305 · 12B"、账单金额 "¥2,360.50"，无则 ""）
   "location": string, // 地点（如 "幸福里3号店"、"3楼会议室"，无则 ""）
@@ -243,10 +246,9 @@ ${timingBlock}
 
     const rawRec = String(parsed.recurrence || 'none') as RecurrenceFrequency;
     const localRec = detectRecurrence(effectiveText);
-    const recurrence: RecurrenceFrequency =
-      VALID_RECURRENCES.includes(rawRec) && rawRec !== 'none'
-        ? rawRec
-        : localRec.recurrence;
+    // A model's single frequency cannot express a list of weekdays or a day interval.
+    const recurrence: RecurrenceFrequency = localRec.recurrence !== 'none' ? localRec.recurrence
+      : VALID_RECURRENCES.includes(rawRec) ? rawRec : 'none';
     const recurrenceLabel =
       recurrence !== 'none'
         ? localRec.recurrenceLabel || RECURRENCE_LABELS[recurrence]
@@ -268,7 +270,14 @@ ${timingBlock}
     let remindAtIso: string | null = null;
     let timeLabel = keep ? '稍后提醒' : '无需提醒';
 
-    if (keep) {
+    const explicitRule = keep && localRec.recurrence !== 'none';
+    const plan = explicitRule ? resolveChineseSchedule(effectiveText, category, priority, timing, now) : null;
+    if (plan) {
+      const invalid = invalidTimeHint(effectiveText, now);
+      if (invalid) throw new Error(invalid);
+      remindAtIso = plan.remindAt.toISOString();
+      timeLabel = plan.timeLabel;
+    } else if (keep) {
       const parsedDate = parsed.remindAt ? new Date(String(parsed.remindAt)) : null;
       if (parsedDate && !Number.isNaN(parsedDate.getTime())) {
         const adjusted = parsedDate <= now ? parsedDate : applyQuietHours(parsedDate, priority, timing, now);
@@ -294,6 +303,10 @@ ${timingBlock}
       priority,
       remindAt: remindAtIso,
       timeLabel,
+      ...(explicitRule ? localRec : {}),
+      recurrenceLead: plan?.recurrenceLead,
+      recurrenceAnchor: plan?.recurrenceAnchor,
+      recurrenceClock: plan?.recurrenceClock,
       recurrence: keep ? recurrence : 'none',
       recurrenceLabel: keep ? recurrenceLabel : undefined,
       keyCode: String(parsed.keyCode || '').trim() || undefined,

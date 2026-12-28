@@ -19,11 +19,6 @@ import {
 } from '@/services/captureReview';
 import { analyzeSmartMessage } from '@/services/aiAnalyzer';
 import {
-  buildSmartTitle,
-  formatFriendlyDateTime,
-  resolveChineseSchedule,
-} from '@/services/localNlpEngine';
-import {
   cancelReminderNotification,
   configureNotificationsOnce,
   getNotificationRepairs,
@@ -39,9 +34,8 @@ import {
   parseNaturalLanguageRule,
   sameCondition,
 } from '@/services/preferenceMemory';
-import { minutesFrom } from '@/services/localCalendar';
 import {
-  editOccurrence, finishOccurrence, postpone, restoredTitle, validateDraft, type ReminderDraft,
+  advanceOccurrence, editOccurrence, finishOccurrence, postpone, restoreOccurrence, validateDraft, type ReminderDraft,
 } from '@/services/reminderEdits';
 import { buildManualReminder, buildReminder, createReminderStore, notificationNote } from '@/services/reminderStore';
 import {
@@ -107,12 +101,13 @@ interface AppContextValue {
   toggleRule: (ruleId: string) => Promise<void>;
   deleteRule: (ruleId: string) => Promise<void>;
 
-  completeReminder: (id: string) => Promise<void>;
+  completeReminder: (id: string) => Promise<boolean>;
+  skipOccurrence: (id: string) => Promise<boolean>;
   restoreReminder: (id: string) => Promise<void>;
   snoozeReminder: (id: string, minutes: number) => Promise<void>;
-  snoozeToDate: (id: string, targetDate: Date, label?: string) => Promise<void>;
+  snoozeToDate: (id: string, targetDate: Date) => Promise<boolean>;
   saveReminder: (draft: ReminderDraft, before?: ReminderItem) => Promise<boolean>;
-  deleteReminder: (id: string) => Promise<void>;
+  deleteReminder: (id: string) => Promise<boolean>;
   syncReminderToSystem: (id: string) => Promise<void>;
   clearFilteredNoise: () => Promise<void>;
   importBackup: (backup: Backup, options: ImportOptions) => Promise<string>;
@@ -433,29 +428,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         createdAt: previous?.createdAt ?? new Date().toISOString(),
         hitCount: (previous?.hitCount ?? 0) + 1,
       };
+      const kept = action === 'always_keep' && target.status !== 'pending'
+        ? restoreOccurrence({ ...target, priority: 'high' }, timing) : target;
       const updated: ReminderItem = {
-        ...target,
+        ...kept,
+        priority: action === 'always_keep' ? 'high' : target.priority,
         matchedRuleId: learned.id,
         matchedRuleSummary: learned.label,
         reason: '已按你的反馈记住：' + learned.label,
         status: action === 'always_ignore' ? 'ignored' : 'pending',
       };
-      if (action === 'always_keep') {
-        const category = target.category === 'noise' ? 'task' : target.category;
-        const schedule = resolveChineseSchedule(target.rawText, category, 'high', timing);
-        updated.category = category;
-        updated.priority = 'high';
-        if (target.status === 'ignored') {
-          updated.title = buildSmartTitle(target.rawText, category, target.keyCode, target.location);
-        }
-        if (target.status !== 'pending') {
-          const due = schedule.remindAt > new Date() ? schedule.remindAt : minutesFrom(new Date(), 60);
-          updated.remindAt = due.toISOString();
-          updated.timeLabel = formatFriendlyDateTime(due);
-          updated.completedAt = undefined;
-        }
-      }
-
       await changeReminders([{ before: target, after: updated }], '已记住：' + learned.label, {
         undoable: true,
         onCommit: () => changeRules(current => previous
@@ -515,50 +497,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const completeReminder = useCallback(async (id: string) => {
     const target = reminders.find(r => r.id === id);
-    if (!target || target.status !== 'pending') return;
+    if (!target || target.status !== 'pending') return false;
     const after = finishOccurrence(target);
-    await changeReminders([{ before: target, after }],
+    return changeReminders([{ before: target, after }],
       after.status === 'pending' ? '已完成，下次提醒在' + after.timeLabel : '已完成该事项',
       { undoable: true });
   }, [changeReminders, reminders]);
+
+  const skipOccurrence = useCallback(async (id: string) => {
+    const before = reminders.find(r => r.id === id);
+    const after = before && advanceOccurrence(before, 'skipped', new Date());
+    if (!before || !after) {
+      showToast('无法跳过，请检查重复周期');
+      return false;
+    }
+    return changeReminders([{ before, after }], '已跳过本次，下次提醒在' + after.timeLabel, { undoable: true });
+  }, [changeReminders, reminders, showToast]);
 
   const restoreReminder = useCallback(
     async (id: string) => {
       const target = reminders.find((r) => r.id === id);
       if (!target || target.status === 'pending' || target.rawText === '[验证码已隐藏]') return;
-      const category = target.category === 'noise' ? 'task' : target.category;
-      const now = new Date();
-      const previous = new Date(target.remindAt || '');
-      const suggested = previous > now ? previous
-        : resolveChineseSchedule(target.rawText, category, target.priority, timing, now).remindAt;
-      const due = suggested > now ? suggested : minutesFrom(now, 60);
-      const updated: ReminderItem = {
-        ...target,
-        title: restoredTitle(target),
-        status: 'pending',
-        completedAt: undefined,
-        category,
-        syncedToSystem: undefined,
-        recurrenceAnchor: undefined,
-        remindAt: due.toISOString(),
-        timeLabel: formatFriendlyDateTime(due),
-      };
+      const updated = restoreOccurrence(target, timing);
       await changeReminders([{ before: target, after: updated }], '已恢复到待提醒（' + updated.timeLabel + '）', { undoable: true });
     },
     [changeReminders, reminders, timing]
   );
 
   const snoozeToDate = useCallback(
-    async (id: string, targetDate: Date, label?: string) => {
+    async (id: string, targetDate: Date) => {
       const target = reminders.find(r => r.id === id);
-      if (!target) return;
+      if (!target) return false;
       const after = postpone(target, targetDate);
       if (!after) {
         showToast('请选择晚于原提醒和当前时间的日期');
-        return;
+        return false;
       }
-      await changeReminders([{ before: target, after }],
-        '⏰ 已延后至 ' + after.timeLabel + (label ? ' (' + label + ')' : ''), { undoable: true });
+      return changeReminders([{ before: target, after }], '已延后至 ' + after.timeLabel, { undoable: true });
     },
     [changeReminders, reminders, showToast]
   );
@@ -597,7 +572,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const deleteReminder = useCallback(async (id: string) => {
     const before = reminders.find(r => r.id === id);
-    if (before) await changeReminders([{ before }], '已删除该条记录', { undoable: true });
+    return before ? changeReminders([{ before }], '已删除该条记录', { undoable: true }) : false;
   }, [changeReminders, reminders]);
 
   const clearFilteredNoise = useCallback(async () => {
@@ -713,6 +688,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       toggleRule,
       deleteRule,
       completeReminder,
+      skipOccurrence,
       restoreReminder,
       snoozeReminder,
       snoozeToDate,
@@ -752,6 +728,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       toggleRule,
       deleteRule,
       completeReminder,
+      skipOccurrence,
       restoreReminder,
       snoozeReminder,
       snoozeToDate,

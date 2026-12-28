@@ -23,8 +23,8 @@ export function AgendaEmpty({ status, day, filtered, reset, create }: {
   const hint = filtered ? '' : status === 'done' ? '轻点提醒左侧的圆圈，就能完成一件事。'
     : status === 'ignored' ? '被过滤的消息会显示在这里，方便找回。'
     : initial ? '写一句话，或从聊天消息里提取时间。' : '有新安排时，点右上角新建。';
-  const colors = [p.accent, p.amber, p.green];
-  const fills = [p.accentSoft, p.amberSoft, p.greenSoft];
+  const colors = [p.accent, p.amber, p.purple, p.green];
+  const fills = [p.accentSoft, p.amberSoft, p.purpleSoft, p.greenSoft];
 
   return (
     <View style={{ paddingTop: 20, gap: 22 }}>

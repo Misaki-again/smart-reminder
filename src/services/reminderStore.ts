@@ -1,4 +1,5 @@
-import { formatFriendlyDateTime, getMonthlyDay, RECURRENCE_LABELS } from '@/services/localNlpEngine';
+import { formatFriendlyDateTime, getMonthlyDay } from '@/services/localNlpEngine';
+import { recurrenceLabel, scheduledEvent } from '@/services/recurrence';
 import { validateDraft, type ReminderDraft } from '@/services/reminderEdits';
 import { invalidTimeHint } from '@/services/timeExpressions';
 import type { AnalysisInput, AnalysisResult, ReminderItem } from '@/types/models';
@@ -22,7 +23,8 @@ export function buildReminder(input: AnalysisInput, result: AnalysisResult): Rem
     fromImage: !redactInput && !!input.imageBase64 || undefined,
     status: keep ? 'pending' : 'ignored',
     recurrence: recurrence === 'none' ? undefined : recurrence,
-    monthlyDay: recurrence === 'monthly' ? getMonthlyDay(rawText) ?? date?.getDate() : undefined,
+    monthlyDay: recurrence === 'monthly' || recurrence === 'yearly' ? result.monthlyDay ??
+      (recurrence === 'monthly' ? getMonthlyDay(rawText) : undefined) ?? scheduledEvent(result)?.getDate() : undefined,
     createdAt: new Date().toISOString(),
   };
 }
@@ -35,10 +37,10 @@ export function buildManualReminder(draft: ReminderDraft): ReminderItem {
   const item = buildReminder({ text: rawText, sourceApp: '手动新建' }, {
     ...details, keep: true, title: title.trim(), remindAt,
     timeLabel: formatFriendlyDateTime(due),
-    recurrence, recurrenceLabel: recurrence === 'none' ? undefined : RECURRENCE_LABELS[recurrence],
+    recurrence, monthlyDay, recurrenceLabel: recurrenceLabel(draft, due),
     engine: 'manual', reason: '手动设置的提醒', confidence: 1,
   });
-  if (recurrence === 'monthly') item.monthlyDay = monthlyDay ?? due.getDate();
+  if (recurrence === 'monthly' || recurrence === 'yearly') item.monthlyDay = monthlyDay ?? due.getDate();
   return item;
 }
 

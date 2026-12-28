@@ -4,6 +4,8 @@ import { useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { IconButton } from '@/components/Controls';
+import { ReminderDelete } from '@/components/ReminderDelete';
+import { SnoozePicker } from '@/components/SnoozePicker';
 import { CATEGORY_META } from '@/constants/providers';
 import { useSmartRemind } from '@/context/AppContext';
 import { dueDate } from '@/services/agenda';
@@ -15,9 +17,10 @@ import type { ReminderItem } from '@/types/models';
 
 export function ReminderCard({ item, grouped = false }: { item: ReminderItem; grouped?: boolean }) {
   const router = useRouter();
-  const { palette: p, now, timing, showToast, completeReminder, restoreReminder, snoozeToDate,
-    teachPreferenceFromItem, syncReminderToSystem, deleteReminder } = useSmartRemind();
+  const { palette: p, now, timing, showToast, completeReminder, skipOccurrence, restoreReminder, snoozeToDate,
+    teachPreferenceFromItem, syncReminderToSystem } = useSmartRemind();
   const [expanded, setExpanded] = useState(false);
+  const [custom, setCustom] = useState(false);
   const pending = item.status === 'pending';
   const done = item.status === 'done';
   const hidden = item.rawText === '[验证码已隐藏]';
@@ -43,7 +46,7 @@ export function ReminderCard({ item, grouped = false }: { item: ReminderItem; gr
     <View style={[styles.card, { backgroundColor: p.surface, borderColor: p.border }]}>
       <View style={styles.main}>
         {pending ? (
-          <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: false }}
+          <Pressable accessibilityRole="checkbox" aria-checked={false}
             accessibilityLabel={(item.recurrence ? '完成本次 ' : '完成 ') + title}
             onPress={() => completeReminder(item.id)} style={styles.check}>
             <View style={[styles.ring, { borderColor: item.priority === 'normal' ? p.textMuted : priority }]}>
@@ -96,9 +99,8 @@ export function ReminderCard({ item, grouped = false }: { item: ReminderItem; gr
         {pending ? (
           <IconButton name={expanded ? 'chevron-up' : 'ellipsis-horizontal'}
             label={'延后或更多操作 ' + title} color={expanded ? p.accent : p.textMuted}
-            onPress={() => setExpanded(v => !v)} size={20} />
-        ) : <IconButton name="trash-outline" label={'删除 ' + title} size={18}
-          color={p.textMuted} onPress={() => deleteReminder(item.id)} />}
+            onPress={() => { setExpanded(v => !v); setCustom(false); }} size={20} />
+        ) : <ReminderDelete item={item} variant="icon" />}
       </View>
 
       {pending && (code || (item.location && !title.includes(item.location))) && (
@@ -118,32 +120,43 @@ export function ReminderCard({ item, grouped = false }: { item: ReminderItem; gr
           <Text style={[styles.note, { color: p.textMuted }]}>
             {item.recurrence ? '只延后这一次' : '延后提醒'}
           </Text>
-          <View style={styles.actions}>
-            {snoozes.map(option => (
-              <Pressable key={option.id} accessibilityRole="button"
-                onPress={() => { setExpanded(false); snoozeToDate(item.id, option.targetDate); }}
+          {custom ? (
+            <SnoozePicker key={item.remindAt} item={item} onCancel={() => setCustom(false)}
+              onSaved={() => { setExpanded(false); setCustom(false); }} />
+          ) : <>
+            <View style={styles.actions}>
+              {snoozes.map(option => (
+                <Pressable key={option.id} accessibilityRole="button"
+                  onPress={() => { setExpanded(false); snoozeToDate(item.id, option.targetDate); }}
+                  style={[styles.option, { backgroundColor: p.accentSoft }]}>
+                  <Text style={{ fontSize: 13, fontWeight: '600', color: p.accent }}>{option.label}</Text>
+                </Pressable>
+              ))}
+              <Pressable accessibilityRole="button" onPress={() => setCustom(true)}
                 style={[styles.option, { backgroundColor: p.accentSoft }]}>
-                <Text style={{ fontSize: 13, fontWeight: '600', color: p.accent }}>{option.label}</Text>
+                <Text style={{ fontSize: 13, fontWeight: '600', color: p.accent }}>自选时间</Text>
               </Pressable>
-            ))}
-          </View>
-          <View style={styles.actions}>
-            <Pressable accessibilityRole="button" onPress={open} style={styles.link}>
-              <Text style={{ color: p.accent }}>编辑</Text>
-            </Pressable>
-            {(!item.syncedToSystem || Platform.OS === 'web') && (
-              <Pressable accessibilityRole="button" onPress={() => syncReminderToSystem(item.id)} style={styles.link}>
-                <Text style={{ color: p.textSecondary }}>{Platform.OS === 'web' ? '导出日历' : '写入系统'}</Text>
+            </View>
+            <View style={styles.actions}>
+              <Pressable accessibilityRole="button" onPress={open} style={styles.link}>
+                <Text style={{ color: p.accent }}>编辑</Text>
               </Pressable>
-            )}
-            {item.engine !== 'manual' && <Pressable accessibilityRole="button" style={styles.link}
-              onPress={() => teachPreferenceFromItem(item.id, 'always_ignore')}>
-              <Text style={{ color: p.textSecondary }}>忽略这类</Text>
-            </Pressable>}
-            <Pressable accessibilityRole="button" style={styles.link} onPress={() => deleteReminder(item.id)}>
-              <Text style={{ color: p.red }}>删除</Text>
-            </Pressable>
-          </View>
+              {!!item.recurrence && <Pressable accessibilityRole="button" style={styles.link}
+                onPress={async () => { if (await skipOccurrence(item.id)) setExpanded(false); }}>
+                <Text style={{ color: p.accent }}>跳过本次</Text>
+              </Pressable>}
+              {(!item.syncedToSystem || Platform.OS === 'web') && (
+                <Pressable accessibilityRole="button" onPress={() => syncReminderToSystem(item.id)} style={styles.link}>
+                  <Text style={{ color: p.textSecondary }}>{Platform.OS === 'web' ? '导出日历' : '写入系统'}</Text>
+                </Pressable>
+              )}
+              {item.engine !== 'manual' && <Pressable accessibilityRole="button" style={styles.link}
+                onPress={() => teachPreferenceFromItem(item.id, 'always_ignore')}>
+                <Text style={{ color: p.textSecondary }}>忽略这类</Text>
+              </Pressable>}
+              <ReminderDelete item={item} variant="link" />
+            </View>
+          </>}
         </View>
       )}
       {!pending && !hidden && (

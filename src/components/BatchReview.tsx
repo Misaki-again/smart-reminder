@@ -69,14 +69,15 @@ export function BatchReview({ rows, onBack, onSaved }: {
         const pending = item?.status === 'pending';
         return (
           <Pressable key={index} disabled={!item || busy} accessibilityRole="checkbox"
-            accessibilityState={{ checked, disabled: !item || busy }} accessibilityLabel={'第 ' + (index + 1) + ' 条'}
+            aria-checked={checked} accessibilityLabel={'第 ' + (index + 1) + ' 条'}
             onPress={() => toggle(index)} style={[styles.line, { borderColor: p.border }]}>
             <Ionicons name={!item ? 'remove-circle-outline' : checked ? 'checkbox' : 'square-outline'}
               size={21} color={checked ? p.accent : p.textMuted} />
             <View style={{ flex: 1, gap: 4 }}>
               <Text style={[styles.text, { color: checked ? p.text : p.textMuted }]}>{text}</Text>
               <Text style={[styles.hint, { color: pending ? p.accent : problem && !duplicate ? p.red : p.textMuted }]}>
-                {item ? pending ? '提醒 · ' + reminderTimeLabel(item, now) : '过滤 · ' + item.reason : problem}
+                {item ? pending ? (item.recurrenceLabel || '提醒') + ' · ' + reminderTimeLabel(item, now)
+                  : '过滤 · ' + item.reason : problem}
               </Text>
             </View>
           </Pressable>

@@ -5,14 +5,15 @@ import { Platform, Pressable, SectionList, StyleSheet, Text, TextInput, View } f
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { AgendaEmpty } from '@/components/AgendaEmpty';
-import { IconButton, Options } from '@/components/Controls';
+import { IconButton, Options, toggleButtonState } from '@/components/Controls';
+import { OccurrenceCard } from '@/components/OccurrenceCard';
 import { ReminderCard } from '@/components/ReminderCard';
 import { CATEGORIES } from '@/constants/quickEntries';
 import { useSmartRemind } from '@/context/AppContext';
-import { buildAgenda, type AgendaQuery, type AgendaSection, type AgendaScope } from '@/services/agenda';
+import { buildAgenda, type AgendaEntry, type AgendaQuery, type AgendaSection, type AgendaScope } from '@/services/agenda';
 import { addDays, dayKey, WEEKDAYS } from '@/services/localCalendar';
 import { notificationNote } from '@/services/reminderStore';
-import type { ReminderItem, ReminderStatus } from '@/types/models';
+import type { ReminderStatus } from '@/types/models';
 
 const DEFAULT_QUERY: AgendaQuery = { status: 'pending', scope: 'all', category: 'all', search: '' };
 const SCOPES = [
@@ -24,7 +25,7 @@ export default function HomeScreen() {
   const router = useRouter();
   const { reminders, now, palette: p, clipboardCandidate, dismissClipboardCandidate, captureAndAnalyze,
     isAnalyzing, showToast, clearFilteredNoise, timing } = useSmartRemind();
-  const list = useRef<SectionList<ReminderItem, AgendaSection>>(null);
+  const list = useRef<SectionList<AgendaEntry, AgendaSection>>(null);
   const creating = useRef<{ previous?: string } | null>(null);
   const [query, setQuery] = useState<AgendaQuery>(DEFAULT_QUERY);
   const [searching, setSearching] = useState(false);
@@ -37,6 +38,7 @@ export default function HomeScreen() {
     () => buildAgenda(reminders, { ...query, day }, now), [reminders, day, query, now]
   );
   const filtered = !!(search.trim() || day || category !== 'all' || scope !== 'all');
+  const forecasts = days.reduce((sum, d) => sum + (day && day !== d.key ? 0 : d.forecast), 0);
   const reset = () => {
     setQuery({ ...DEFAULT_QUERY, status });
     setSearching(false);
@@ -104,13 +106,13 @@ export default function HomeScreen() {
       {pending && (
         <>
           <View style={[styles.week, { backgroundColor: p.surface, borderColor: p.border }]}>
-            {days.map(({ date, key, count }, index) => {
+            {days.map(({ date, key, count, forecast }, index) => {
               const active = day === key;
               const today = index === 0;
               const color = active ? 'white' : today ? p.accent : p.text;
               return (
-                <Pressable accessibilityRole="button" key={key} accessibilityState={{ selected: active }}
-                  accessibilityLabel={key + '，' + count + ' 条待办'}
+                <Pressable accessibilityRole="button" key={key} {...toggleButtonState(active)}
+                  accessibilityLabel={key + '，' + count + ' 条待办' + (forecast ? '，预计 ' + forecast + ' 条' : '')}
                   onPress={() => setQuery({ ...query, day: active ? undefined : key, scope: 'all' })}
                   style={({ pressed }) => [styles.day, { backgroundColor: active ? '#305BE0'
                     : today || pressed ? p.accentSoft : 'transparent' }]}>
@@ -118,7 +120,10 @@ export default function HomeScreen() {
                     {today ? '今' : WEEKDAYS[date.getDay()]}
                   </Text>
                   <Text style={[styles.dayNumber, { color }]}>{date.getDate()}</Text>
-                  <View style={[styles.dot, { backgroundColor: count ? active ? 'white' : p.accent : 'transparent' }]} />
+                  <View style={styles.dots}>
+                    {!!count && <View style={[styles.dot, { backgroundColor: active ? 'white' : p.accent }]} />}
+                    {!!forecast && <View style={[styles.dot, { borderColor: active ? 'white' : p.purple, borderWidth: 1.5 }]} />}
+                  </View>
                 </Pressable>
               );
             })}
@@ -129,7 +134,7 @@ export default function HomeScreen() {
                 const selected = !day && option.key === scope;
                 const late = option.key === 'overdue' && scopes.overdue > 0;
                 return (
-                  <Pressable accessibilityRole="button" accessibilityState={{ selected }}
+                  <Pressable accessibilityRole="button" {...toggleButtonState(selected)}
                     key={option.key} onPress={() => selectScope(option.key)}
                     style={[styles.scope, { backgroundColor: selected ? p.pillActiveBg : 'transparent' }]}>
                     <Text style={{ fontWeight: '600', fontSize: 13,
@@ -143,6 +148,10 @@ export default function HomeScreen() {
                 label="分类筛选" onPress={toggleSearch} />
             </View>
           )}
+          {forecasts > 0 && <Text style={[styles.forecast, { color: p.textSecondary }]}>
+            {day || scope === 'week' ? '预计的 ' + forecasts + ' 次提醒需完成或跳过上一条才会安排。'
+              : '空心圆表示预计的重复提醒，点日期或「近 7 天」查看。'}
+          </Text>}
         </>
       )}
       {clipboardCandidate && timing.autoDetectClipboard && (
@@ -203,7 +212,7 @@ export default function HomeScreen() {
               <Text style={{ fontSize: 12, color: p.textMuted }}>点 ··· 延后</Text>}
           </View>
         )}
-        renderItem={({ item }) => <ReminderCard item={item} grouped />}
+        renderItem={({ item }) => 'kind' in item ? <OccurrenceCard entry={item} /> : <ReminderCard item={item} grouped />}
         ListEmptyComponent={<AgendaEmpty status={status} day={day} filtered={filtered} create={create} reset={reset} />}
         ListFooterComponent={pending && sections.length > 0 && Platform.OS === 'web' ? (
           <Text style={[styles.disclaimer, { color: p.textMuted }]}>网页仅保存到当前浏览器，手机本地通知需安装 App。</Text>
@@ -226,7 +235,9 @@ const styles = StyleSheet.create({
   week: { flexDirection: 'row', borderRadius: 19, padding: 6, borderWidth: 1, gap: 2 },
   day: { flex: 1, gap: 4, alignItems: 'center', paddingVertical: 8, borderRadius: 14 },
   dayNumber: { fontVariant: ['tabular-nums'], fontSize: 18, fontWeight: '600' },
-  dot: { width: 5, height: 5, borderRadius: 4 },
+  dots: { flexDirection: 'row', gap: 4, minHeight: 6 },
+  dot: { width: 6, height: 6, borderRadius: 4 },
+  forecast: { fontSize: 12, lineHeight: 18, paddingHorizontal: 4, marginTop: -4 },
   scopes: { flexDirection: 'row', alignItems: 'center', gap: 1, justifyContent: 'space-between' },
   scope: { paddingHorizontal: 9, minHeight: 35, borderRadius: 20, alignItems: 'center',
     justifyContent: 'center', flexShrink: 1 },

@@ -102,7 +102,7 @@ export function RecognitionSettings() {
           const option = AI_PROVIDER_PRESETS[id];
           return (
             <Pressable key={id} accessibilityRole="radio" accessibilityLabel={option.name}
-              accessibilityState={{ checked: selected, disabled: !!busy }}
+              aria-checked={selected}
               disabled={!!busy} onPress={() => { if (!selected) select(id); }}
               style={[styles.row, styles.provider, {
                 backgroundColor: selected ? p.accentSoft : p.surfaceSoft,

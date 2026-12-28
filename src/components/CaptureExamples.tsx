@@ -16,7 +16,7 @@ export function CaptureExamples() {
   const kept = examples.filter(example => example.result.keep).length;
   return (
     <View style={[styles.panel, { backgroundColor: p.surface, borderColor: p.border }]}>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }}
+      <Pressable accessibilityRole="button" aria-expanded={open}
         accessibilityLabel="预览示例" onPress={() => setOpen(value => !value)} style={styles.row}>
         <View style={{ flex: 1, gap: 4 }}>
           <Text style={[styles.title, { color: p.text }]}>试试 {SIMULATION_SCENARIOS.length} 条示例</Text>
@@ -33,7 +33,7 @@ export function CaptureExamples() {
         const active = expanded === example.id;
         const result = example.result;
         return (
-          <Pressable key={example.id} accessibilityRole="button" accessibilityState={{ expanded: active }}
+          <Pressable key={example.id} accessibilityRole="button" aria-expanded={active}
             onPress={() => setExpanded(active ? null : example.id)}
             style={{ gap: 6, paddingTop: 12, borderTopColor: p.border, borderTopWidth: 1 }}>
             <View style={styles.row}>

@@ -17,11 +17,36 @@ export type RecurrenceFrequency =
   | 'daily'
   | 'weekdays'
   | 'weekly'
-  | 'monthly';
+  | 'monthly'
+  | 'yearly';
+
+export interface RecurrenceOptions {
+  /** Step in calendar days or Monday-based weeks. Missing means one. */
+  repeatEvery?: number;
+  /** ISO weekdays, Monday = 1 through Sunday = 7. */
+  weeklyDays?: number[];
+  /** Requested day of month for monthly and annual plans, even after clamping. */
+  monthlyDay?: number;
+}
+
+export interface RecurrenceSchedule extends RecurrenceOptions {
+  /** Original trigger before a one-off snooze or a shortened first lead. */
+  recurrenceAnchor?: string;
+  /** Compute on the event's weekday, even when its alert is the night before. */
+  recurrenceLead?: number;
+  /** Preserve the intended clock across a missing hour at the DST transition. */
+  recurrenceClock?: string;
+}
+
+export interface OccurrenceRecord {
+  due: string;
+  at: string;
+  action: 'done' | 'skipped';
+}
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 
-export interface ReminderItem {
+export interface ReminderItem extends RecurrenceSchedule {
   id: string;
   title: string;
   rawText: string;
@@ -37,10 +62,8 @@ export interface ReminderItem {
   /** Recurring reminder cycle if detected */
   recurrence?: RecurrenceFrequency;
   recurrenceLabel?: string;
-  /** Original day of month, retained across shorter months. */
-  monthlyDay?: number;
-  /** Original due date of this occurrence, kept across temporary snoozes. */
-  recurrenceAnchor?: string;
+  /** Most recent explicit actions only. Never copy the source message or credential. */
+  occurrenceHistory?: OccurrenceRecord[];
   /** Pickup code, train/flight code, amount, room number, etc. */
   keyCode?: string;
   location?: string;
@@ -118,7 +141,7 @@ export interface AIConfig {
   temperature: number;
 }
 
-export interface AnalysisResult {
+export interface AnalysisResult extends RecurrenceSchedule {
   redactInput?: boolean;
   keep: boolean;
   title: string;

@@ -1,10 +1,15 @@
 import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { useSmartRemind } from '@/context/AppContext';
 
 export type IconName = React.ComponentProps<typeof Ionicons>['name'];
+
+// Web buttons expose the toggle state as aria-pressed. Native buttons use selected.
+export function toggleButtonState(selected: boolean) {
+  return Platform.OS === 'web' ? { 'aria-pressed': selected } : { accessibilityState: { selected } };
+}
 
 export function IconButton({ name, label, onPress, color, background, size = 22, disabled }: {
   name: IconName;
@@ -38,7 +43,7 @@ export function Options<T extends string>({ options, value, onChange, label }: {
         const active = option.key === value;
         return (
           <Pressable key={option.key} onPress={() => onChange(option.key)}
-            accessibilityRole="button" accessibilityState={{ selected: active }}
+            accessibilityRole="button" {...toggleButtonState(active)}
             style={({ pressed }) => [styles.option, {
               backgroundColor: active ? palette.surface : pressed ? palette.accentSoft : 'transparent',
               borderColor: active ? palette.border : 'transparent',

@@ -1,4 +1,6 @@
-import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useSegments } from 'expo-router';
+import { useEffect, useState } from 'react';
+import { Keyboard, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { useSmartRemind } from '@/context/AppContext';
@@ -6,6 +8,14 @@ import { useSmartRemind } from '@/context/AppContext';
 export function ToastBanner() {
   const { toast, palette } = useSmartRemind();
   const insets = useSafeAreaInsets();
+  const [route] = useSegments();
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  useEffect(() => {
+    if (Platform.OS !== 'ios') return;
+    const show = Keyboard.addListener('keyboardWillShow', event => setKeyboardHeight(event.endCoordinates.height));
+    const hide = Keyboard.addListener('keyboardWillHide', () => setKeyboardHeight(0));
+    return () => { show.remove(); hide.remove(); };
+  }, []);
 
   if (!toast) return null;
 
@@ -14,18 +24,18 @@ export function ToastBanner() {
       pointerEvents="box-none"
       style={[
         styles.wrapper,
-        { top: Math.max(insets.top + 8, Platform.OS === 'web' ? 18 : 48) },
+        { bottom: Math.max(keyboardHeight, (route === '(tabs)' ? 56 : 0) + Math.max(insets.bottom, 8)) + 12 },
       ]}>
       <View
         style={[
           styles.pill,
           { backgroundColor: palette.toastBg, borderColor: palette.borderStrong },
         ]}>
-        <Text style={[styles.text, { color: palette.toastText }]} numberOfLines={2}>
+        <Text accessibilityLiveRegion="polite" style={[styles.text, { color: palette.toastText }]} numberOfLines={3}>
           {toast.message}
         </Text>
         {toast.onUndo && (
-          <Pressable onPress={toast.onUndo} style={styles.undoBtn}>
+          <Pressable accessibilityRole="button" onPress={toast.onUndo} style={styles.undoBtn} hitSlop={4}>
             <Text style={styles.undoText}>{toast.undoLabel || '撤销'}</Text>
           </Pressable>
         )}
@@ -40,6 +50,8 @@ const styles = StyleSheet.create({
     left: 16,
     right: 16,
     alignItems: 'center',
+    maxWidth: 500,
+    marginHorizontal: 'auto',
     zIndex: 999,
   },
   pill: {
@@ -47,9 +59,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
     paddingHorizontal: 16,
-    paddingVertical: 11,
-    borderRadius: 999,
-    maxWidth: 500,
+    paddingVertical: 7,
+    minHeight: 48,
+    borderRadius: 20,
+    maxWidth: '100%',
+    alignSelf: 'center',
     borderWidth: 1,
     shadowColor: '#000',
     shadowOffset: { width: 0, height: 8 },
@@ -64,7 +78,9 @@ const styles = StyleSheet.create({
     lineHeight: 19,
   },
   undoBtn: {
-    backgroundColor: '#3B82F6',
+    backgroundColor: '#305BE0',
+    minHeight: 36,
+    justifyContent: 'center',
     paddingHorizontal: 11,
     paddingVertical: 5,
     borderRadius: 999,

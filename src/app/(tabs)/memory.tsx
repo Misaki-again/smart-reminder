@@ -92,7 +92,7 @@ export default function MemoryScreen() {
               ) : !!input.trim() && <Text style={[styles.note, { color: p.red }]}>请写清要匹配的内容，勿添加登录验证码。</Text>}
               <ActionButton label={previous ? '更新规则' : '添加规则'} icon={previous ? 'checkmark' : 'add'}
                 disabled={!draft || busy} onPress={save} />
-              <Pressable accessibilityRole="button" accessibilityState={{ expanded: testing }}
+              <Pressable accessibilityRole="button" aria-expanded={testing}
                 style={styles.between} onPress={() => setTesting(v => !v)}>
                 <Text style={{ color: p.accent, fontWeight: '600', fontSize: 14 }}>用一条消息试试</Text>
                 <Ionicons name={testing ? 'chevron-up' : 'chevron-down'} color={p.accent} size={17} />

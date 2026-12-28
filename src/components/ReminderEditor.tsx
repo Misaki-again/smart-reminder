@@ -8,19 +8,19 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ActionButton, IconButton, Options } from '@/components/Controls';
 import { DateTimeField } from '@/components/DateTimeField';
+import { OccurrenceHistory } from '@/components/OccurrenceHistory';
+import { ReminderDelete } from '@/components/ReminderDelete';
+import { RepeatPicker, RepeatPreview } from '@/components/RepeatPicker';
 import { CATEGORIES } from '@/constants/quickEntries';
 import { useSmartRemind } from '@/context/AppContext';
-import { fromLocalTime, minutesFrom, toLocalTime, type LocalTime } from '@/services/localCalendar';
-import { formatFriendlyDateTime, getMonthlyDay } from '@/services/localNlpEngine';
+import { dayKey, fromLocalTime, minutesFrom, toLocalTime, type LocalTime } from '@/services/localCalendar';
+import { formatFriendlyDateTime } from '@/services/localNlpEngine';
 import { copyToClipboard, sendTestNotification } from '@/services/nativeBridge';
 import { notificationContent } from '@/services/notificationPlan';
-import { restoredTitle, suggestReminder, validateDraft, type ReminderDraft } from '@/services/reminderEdits';
+import { alignWeekday, BUSINESS_DAYS, isoDay, scheduledEvent } from '@/services/recurrence';
+import { editOccurrence, restoredTitle, samePlanAs, suggestReminder, validateDraft, type ReminderDraft } from '@/services/reminderEdits';
 import type { RecurrenceFrequency, ReminderCategory, ReminderItem, ReminderPriority } from '@/types/models';
 
-const REPEAT = [
-  { key: 'none', label: '单次' }, { key: 'daily', label: '每天' },
-  { key: 'weekdays', label: '工作日' }, { key: 'weekly', label: '每周' }, { key: 'monthly', label: '每月' },
-] as const;
 const PRIORITIES = [
   { key: 'normal', label: '普通' }, { key: 'high', label: '重要' }, { key: 'urgent', label: '紧急' },
 ] as const;
@@ -38,7 +38,7 @@ export function ReminderEditor({ item, day, initialTitle, onClose }: {
   onClose?: (saved: boolean) => void;
 }) {
   const router = useRouter();
-  const { palette: p, timing, saveReminder, now, showToast, completeReminder, deleteReminder,
+  const { palette: p, timing, saveReminder, now, showToast, completeReminder, skipOccurrence,
     syncReminderToSystem, teachPreferenceFromItem } = useSmartRemind();
   const [opened] = useState(() => new Date());
   const [title, setTitle] = useState(item ? restoredTitle(item) : initialTitle ?? '');
@@ -50,11 +50,16 @@ export function ReminderEditor({ item, day, initialTitle, onClose }: {
   const [manualRepeat, setManualRepeat] = useState<RecurrenceFrequency | undefined>(
     item ? item.recurrence || 'none' : undefined
   );
+  const [manualDays, setManualDays] = useState<number[] | undefined>(item?.weeklyDays);
+  const [manualInterval, setManualInterval] = useState<string | undefined>(
+    item?.repeatEvery ? String(item.repeatEvery) : undefined
+  );
   const [priority, setPriority] = useState<ReminderPriority>(item?.priority || 'normal');
   const [code, setCode] = useState(item ? item.keyCode || '' : undefined);
   const [place, setPlace] = useState(item ? item.location || '' : undefined);
   const [expanded, setExpanded] = useState(Boolean(item?.keyCode || item?.location));
   const [saving, setSaving] = useState(false);
+  const [titleFocused, setTitleFocused] = useState(false);
   const savingRef = useRef(false);
   const suggestion = useMemo(() => suggestReminder(title, opened, timing, day), [title, opened, timing, day]);
   const time: LocalTime = manualTime ?? suggestion.time;
@@ -63,22 +68,53 @@ export function ReminderEditor({ item, day, initialTitle, onClose }: {
   const due = fromLocalTime(time);
   const sameTime = item?.remindAt && due &&
     Math.floor(new Date(item.remindAt).getTime() / 60000) === due.getTime() / 60000;
+  const interval = manualInterval ?? String(manualRepeat ? 1 : suggestion.repeatEvery ?? 1);
+  const weeklyDays = recurrence === 'weekly' ? manualDays ?? (manualRepeat ? undefined : suggestion.weeklyDays) : undefined;
+  const selectedDate = fromLocalTime({ ...time, hour: '12', minute: '00' }) ?? opened;
+  const scheduleDay = sameTime && item ? scheduledEvent(item) ?? selectedDate : selectedDate;
+  const days = weeklyDays ?? [isoDay(scheduleDay)];
+  const setTime = (next: LocalTime) => {
+    if (weeklyDays?.length === 1 && next.day !== time.day) {
+      const start = fromLocalTime({ ...next, hour: '12', minute: '00' });
+      if (start) setManualDays([isoDay(start)]);
+    }
+    setManualTime(next);
+  };
+  const alignStart = (selection: number[]) => {
+    const day = dayKey(alignWeekday(selectedDate, selection));
+    if (day !== time.day) setManualTime({ ...time, day });
+  };
+  const changeRepeat = (value: RecurrenceFrequency) => {
+    if (value === recurrence) return;
+    setManualRepeat(value);
+    setManualDays(undefined);
+    setManualInterval(undefined);
+    if (value === 'weekdays') alignStart(BUSINESS_DAYS);
+  };
   const keyCode = code ?? suggestion.keyCode ?? '';
   const location = place ?? suggestion.location ?? '';
+  const suggestedDate = !item && !suggestion.calendarError && recurrence === suggestion.recurrence &&
+    time.day === suggestion.time.day;
   const draft: ReminderDraft = {
     title: title.trim(), keyCode: keyCode.trim() || undefined, location: location.trim() || undefined,
     rawText: rawText.trim() || title.trim(), category, recurrence, priority,
     remindAt: (sameTime && item?.remindAt) || due?.toISOString() || '',
-    monthlyDay: recurrence === 'monthly' && time.day === suggestion.time.day ? getMonthlyDay(title) : undefined,
+    monthlyDay: suggestedDate ? suggestion.monthlyDay : undefined,
+    recurrenceClock: suggestedDate && !manualTime ? suggestion.recurrenceClock : undefined,
+    weeklyDays,
+    repeatEvery: (recurrence === 'weekly' || recurrence === 'daily') && Number(interval) !== 1
+      ? Number(interval) : undefined,
   };
   const restoring = !!item && item.status !== 'pending';
-  const dirty = !!item && (!sameTime || draft.title !== item.title || draft.rawText !== item.rawText ||
-    item.category !== category || (item.recurrence || 'none') !== recurrence || item.priority !== priority ||
+  const dirty = !!item && (!samePlanAs(item, draft) || draft.title !== item.title || draft.rawText !== item.rawText ||
+    item.category !== category || item.priority !== priority ||
     draft.keyCode !== item.keyCode || draft.location !== item.location);
-  const error = (!manualTime && suggestion.error) || (!due && '请检查日期和时间，使用 24 小时制') ||
+  const error = (!manualTime && suggestion.calendarError) || (!due && '请检查日期和时间，使用 24 小时制') ||
     (title.trim() ? validateDraft(draft, now, item) : undefined);
   const close = () => onClose ? onClose(false) : router.canGoBack() ? router.back() : router.replace('/');
-  const canSave = !saving && !!title.trim() && !error;
+  const canSave = !saving && !!title.trim() && !error && (!item || restoring || dirty);
+  const plan = recurrence !== 'none' && due && (!error || (item && !dirty && due <= now))
+    ? item ? editOccurrence(item, draft, now) : draft : undefined;
   const save = async () => {
     if (!canSave || savingRef.current) return;
     savingRef.current = true;
@@ -114,10 +150,11 @@ export function ReminderEditor({ item, day, initialTitle, onClose }: {
       </View>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
         <ScrollView keyboardShouldPersistTaps="handled" keyboardDismissMode="on-drag" contentContainerStyle={styles.scroll}>
-          <View style={surface}>
+          <View style={[surface, titleFocused && { borderColor: p.accent }]}>
             <TextInput accessibilityLabel="提醒内容" autoFocus={!item} placeholder="例如，明晚八点给家里打电话"
+              onFocus={() => setTitleFocused(true)} onBlur={() => setTitleFocused(false)}
               placeholderTextColor={p.textMuted} value={title} onChangeText={setTitle} multiline
-              style={[styles.title, { color: p.text }]} />
+              style={[styles.title, { color: p.text }, Platform.OS === 'web' && { outlineStyle: 'solid', outlineWidth: 0 }]} />
             {!item && (
               <View style={styles.row}>
                 <Ionicons name="lock-closed-outline" size={14} color={p.textMuted} />
@@ -128,8 +165,13 @@ export function ReminderEditor({ item, day, initialTitle, onClose }: {
           <View style={surface}>
             <View style={styles.between}>
               {label('提醒时间')}
-              {!item && (manualTime ? (
-                <Pressable accessibilityRole="button" hitSlop={8} onPress={() => setManualTime(undefined)}>
+              {!item && (manualTime || manualRepeat !== undefined || manualInterval !== undefined || manualDays ? (
+                <Pressable accessibilityRole="button" hitSlop={8} onPress={() => {
+                  setManualTime(undefined);
+                  setManualDays(undefined);
+                  setManualInterval(undefined);
+                  setManualRepeat(undefined);
+                }}>
                   <Text style={{ color: p.accent, fontSize: 13 }}>恢复自动识别</Text>
                 </Pressable>
               ) : (
@@ -138,23 +180,25 @@ export function ReminderEditor({ item, day, initialTitle, onClose }: {
                 </Text>
               ))}
             </View>
-            <DateTimeField value={time} onChange={setManualTime} />
-            {!!error && <Text accessibilityRole="alert" style={[styles.hint, { color: p.red }]}>{error}</Text>}
+            <DateTimeField value={time} onChange={setTime} />
             <View style={[styles.line, { borderColor: p.border }]} />
-            {label('重复')}
-            <Options<RecurrenceFrequency> label="重复周期" options={REPEAT} value={recurrence} onChange={setManualRepeat} />
-            {recurrence !== 'none' && <Text style={hint}>
-              {sameTime && item?.recurrenceAnchor && recurrence === item.recurrence
-                ? '本次已延后。完成后继续原计划，修改时间会更改之后的计划。'
-                : '完成本次后，按所选周期安排下一次。'}
-            </Text>}
+            <RepeatPicker frequency={recurrence} interval={interval} days={days} onFrequency={changeRepeat}
+              onInterval={setManualInterval} onDays={selection => { setManualDays(selection); alignStart(selection); }} />
+            {!!error && <Text accessibilityRole="alert" style={[styles.hint, { color: p.red }]}>{error}</Text>}
+            {!!weeklyDays?.length && !days.includes(isoDay(selectedDate)) && (!item || !samePlanAs(item, draft)) && (
+              <ActionButton variant="quiet" label="选择下一个匹配的日期" onPress={() => alignStart(days)} />
+            )}
+            {!!item?.recurrenceAnchor && samePlanAs(item, draft) &&
+              <Text style={hint}>本次已延后。完成后继续原计划，修改时间会更改之后的计划。</Text>}
+            {plan && <RepeatPreview plan={plan} />}
           </View>
+          {!!item?.occurrenceHistory?.length && <OccurrenceHistory history={item.occurrenceHistory} />}
           <View style={surface}>
             {label('优先级')}
             <Options<ReminderPriority> options={PRIORITIES} label="优先级" value={priority} onChange={setPriority} />
             {label('分类')}
             <Options<ReminderCategory> options={CATEGORIES} label="分类" value={category} onChange={setManualCategory} />
-            <Pressable accessibilityRole="button" accessibilityState={{ expanded }} style={styles.between}
+            <Pressable accessibilityRole="button" aria-expanded={expanded} style={styles.between}
               onPress={() => setExpanded(v => !v)}>
               {label('备注、地点和关键码')}
               <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} size={18} color={p.textMuted} />
@@ -210,10 +254,11 @@ export function ReminderEditor({ item, day, initialTitle, onClose }: {
                 }} />
             </View>
             <ActionButton label={item.recurrence ? '完成本次并安排下一次' : '标记为已完成'} icon="checkmark-circle-outline"
-              onPress={async () => { await completeReminder(item.id); close(); }} />
+              disabled={dirty || saving} onPress={async () => { if (await completeReminder(item.id)) close(); }} />
+            {!!item.recurrence && <ActionButton label="跳过本次" variant="secondary" icon="play-skip-forward-outline"
+              disabled={dirty || saving} onPress={async () => { if (await skipOccurrence(item.id)) close(); }} />}
           </>}
-          {item && <ActionButton variant="danger" icon="trash-outline" label="删除记录"
-            onPress={async () => { await deleteReminder(item.id); close(); }} />}
+          {item && <ReminderDelete item={item} variant="button" disabled={saving} onDeleted={close} />}
           {!item && !!title.trim() && due && !error &&
             <Text style={[hint, { textAlign: 'center' }]}>首次提醒在{formatFriendlyDateTime(due, now)}</Text>}
         </ScrollView>

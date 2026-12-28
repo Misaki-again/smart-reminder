@@ -2,7 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useState } from 'react';
 import { Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { IconButton } from '@/components/Controls';
+import { IconButton, toggleButtonState } from '@/components/Controls';
 import { useSmartRemind } from '@/context/AppContext';
 import {
   addDays, dayKey, dayLabel, fromLocalTime, minutesFrom, monthGrid, toLocalTime, WEEKDAYS, type LocalTime,
@@ -24,15 +24,17 @@ function presets(now: Date) {
   ].filter(p => p.due > now);
 }
 
-export function DateTimeField({ value, onChange }: {
+export function DateTimeField({ value, onChange, after }: {
   value: LocalTime;
   onChange: (time: LocalTime) => void;
+  after?: Date;
 }) {
   const { now, palette: p } = useSmartRemind();
   const date = fromLocalTime({ day: value.day, hour: '12', minute: '00' }) || now;
   const [month, setMonth] = useState<Date | null>(null);
   const today = dayKey(now);
-  const currentMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+  const earliest = after && after > now ? after : now;
+  const currentMonth = new Date(earliest.getFullYear(), earliest.getMonth(), 1);
   const selectedDay = dayLabel(date, now);
   const open = month !== null;
 
@@ -50,7 +52,7 @@ export function DateTimeField({ value, onChange }: {
   return (
     <View style={{ gap: 10 }}>
       <View style={styles.row}>
-        <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }}
+        <Pressable accessibilityRole="button" aria-expanded={open}
           accessibilityLabel={'选择日期 ' + value.day}
           onPress={() => {
             Keyboard.dismiss();
@@ -58,9 +60,13 @@ export function DateTimeField({ value, onChange }: {
           }}
           style={[styles.date, { backgroundColor: p.surfaceSoft }]}>
           <Ionicons name="calendar-outline" size={17} color={p.accent} />
-          <Text style={{ color: p.text, fontSize: 15, fontWeight: '600', flexShrink: 1 }}>
-            {selectedDay}{date.getFullYear() === now.getFullYear() ? ' 周' + WEEKDAYS[date.getDay()] : ''}
-          </Text>
+          <View style={styles.dateLabel}>
+            {selectedDay.includes('年') && (
+              <Text style={[styles.dateText, { color: p.textSecondary }]}>{date.getFullYear()}年</Text>
+            )}
+            <Text style={[styles.dateText, { color: p.text }]}>{selectedDay.replace(/^\d+年/, '')}</Text>
+            <Text style={[styles.dateText, { color: p.textSecondary }]}>周{WEEKDAYS[date.getDay()]}</Text>
+          </View>
           <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={14} color={p.textMuted} />
         </Pressable>
         <View style={[styles.row, { gap: 3 }]}>
@@ -75,7 +81,8 @@ export function DateTimeField({ value, onChange }: {
           <View style={styles.row}>
             <IconButton name="chevron-back" label="上个月" disabled={month <= currentMonth}
               onPress={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))} />
-            <Pressable accessibilityRole="button" accessibilityLabel="回到本月" onPress={() => setMonth(currentMonth)}>
+            <Pressable accessibilityRole="button" accessibilityLabel={after ? '回到最早可选月份' : '回到本月'}
+              onPress={() => setMonth(currentMonth)}>
               <Text style={{ fontSize: 16, fontWeight: '600', color: p.text }}>
                 {month.getFullYear()} 年 {month.getMonth() + 1} 月
               </Text>
@@ -91,9 +98,9 @@ export function DateTimeField({ value, onChange }: {
               const key = dayKey(d);
               if (d.getMonth() !== month.getMonth()) return <View key={key} style={styles.cell} />;
               const selected = value.day === key;
-              const disabled = key < today;
+              const disabled = key < dayKey(earliest);
               return (
-                <Pressable accessibilityLabel={key} accessibilityRole="button" accessibilityState={{ selected, disabled }}
+                <Pressable accessibilityLabel={key} accessibilityRole="button" {...toggleButtonState(selected)}
                   key={key} disabled={disabled} style={styles.cell}
                   onPress={() => { onChange({ ...value, day: key }); setMonth(null); }}>
                   <Text style={[styles.day, {
@@ -107,7 +114,7 @@ export function DateTimeField({ value, onChange }: {
           </View>
         </View>
       )}
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+      {!after && <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
         {presets(now).map(({ label, due }) => (
           <Pressable key={label} accessibilityRole="button"
             style={[styles.preset, { borderColor: p.borderStrong }]}
@@ -115,7 +122,7 @@ export function DateTimeField({ value, onChange }: {
             <Text style={{ color: p.textSecondary, fontSize: 13, fontWeight: '500' }}>{label}</Text>
           </Pressable>
         ))}
-      </View>
+      </View>}
     </View>
   );
 }
@@ -124,6 +131,8 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   date: { flex: 1, minHeight: 46, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
     borderRadius: 12, gap: 6, paddingHorizontal: 6, paddingVertical: 5 },
+  dateLabel: { flexShrink: 1, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', columnGap: 4 },
+  dateText: { fontSize: 14, lineHeight: 18, fontWeight: '600' },
   clock: { width: 46, minHeight: 46, borderRadius: 12, fontWeight: '600', textAlign: 'center', fontSize: 20,
     fontVariant: ['tabular-nums'], padding: 0 },
   preset: { minHeight: 38, paddingHorizontal: 9, flexGrow: 1, alignItems: 'center', borderRadius: 10, borderWidth: 1, justifyContent: 'center' },

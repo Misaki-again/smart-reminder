@@ -1,4 +1,6 @@
 import { isLoginOtp } from '@/services/preferenceMemory';
+import { HISTORY_LIMIT, MAX_INTERVAL, validWeekdays } from '@/services/recurrence';
+import { getMonthlyDay } from '@/services/recurrenceText';
 import type { PreferenceRule, ReminderItem, TimingPreferences } from '@/types/models';
 
 type PortablePreferences = Pick<TimingPreferences, 'parcelDefaultHour' | 'parcelDefaultMinute' |
@@ -12,7 +14,7 @@ export interface ImportOptions {
 
 export interface Backup {
   app: 'smart-reminder';
-  version: 2;
+  version: 2 | 3;
   exportedAt: string;
   reminders: ReminderItem[];
   preferenceRules: PreferenceRule[];
@@ -84,7 +86,11 @@ function portableReminder(value: unknown): ReminderItem {
   check(status !== 'pending' || remindAt);
   check(typeof r.confidence === 'number' && r.confidence >= 0 && r.confidence <= 1);
   const recurrence = r.recurrence == null || r.recurrence === 'none' ? undefined
-    : choice(r.recurrence, ['daily', 'weekdays', 'weekly', 'monthly']);
+    : choice(r.recurrence, ['daily', 'weekdays', 'weekly', 'monthly', 'yearly']);
+  if (r.weeklyDays != null) check(recurrence === 'weekly' && validWeekdays(r.weeklyDays));
+  if (r.repeatEvery != null) check(recurrence === 'daily' || recurrence === 'weekly');
+  if (r.recurrenceClock != null) check(recurrence && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(string(r.recurrenceClock)));
+  if (r.occurrenceHistory != null) check(Array.isArray(r.occurrenceHistory) && r.occurrenceHistory.length <= HISTORY_LIMIT);
   return {
     ...common, title, rawText, status, remindAt, recurrence,
     sourceApp: string(r.sourceApp), senderTag: optional(r.senderTag),
@@ -92,7 +98,16 @@ function portableReminder(value: unknown): ReminderItem {
     priority: priority(r.priority), timeLabel: string(r.timeLabel),
     recurrenceLabel: recurrence ? optional(r.recurrenceLabel) : undefined,
     recurrenceAnchor: recurrence && r.recurrenceAnchor ? timestamp(r.recurrenceAnchor) : undefined,
-    monthlyDay: recurrence === 'monthly' && r.monthlyDay != null ? integer(r.monthlyDay, 31, 1) : undefined,
+    monthlyDay: (recurrence === 'monthly' || recurrence === 'yearly') && r.monthlyDay != null
+      ? integer(r.monthlyDay, 31, 1) : recurrence === 'monthly' ? getMonthlyDay(rawText) : undefined,
+    weeklyDays: r.weeklyDays ? [...r.weeklyDays] : undefined,
+    repeatEvery: r.repeatEvery != null ? integer(r.repeatEvery, MAX_INTERVAL, 1) : undefined,
+    recurrenceClock: optional(r.recurrenceClock),
+    recurrenceLead: recurrence && r.recurrenceLead != null ? integer(r.recurrenceLead, 1440, 1) : undefined,
+    occurrenceHistory: r.occurrenceHistory?.map(entry => {
+      const row = record(entry);
+      return { due: timestamp(row.due), at: timestamp(row.at), action: choice(row.action, ['done', 'skipped']) };
+    }),
     keyCode: optional(r.keyCode), location: optional(r.location), reason: string(r.reason),
     engine: choice(r.engine, ['llm', 'local', 'manual']), confidence: r.confidence,
     matchedRuleId: r.matchedRuleId ? id(r.matchedRuleId) : undefined,
@@ -131,9 +146,13 @@ function portablePreferences(value: unknown): PortablePreferences {
 }
 
 export function makeBackup(items: ReminderItem[], rules: PreferenceRule[], timing: TimingPreferences): Backup {
+  const reminders = items.map(portableReminder);
+  // Older builds silently drop unfamiliar fields. Do not let them turn "every 3 days" into daily.
+  const needsV3 = reminders.some(item => item.recurrence === 'yearly' || item.weeklyDays || item.repeatEvery ||
+    item.recurrenceLead || item.recurrenceClock || item.occurrenceHistory);
   return {
-    app: 'smart-reminder', version: 2, exportedAt: new Date().toISOString(),
-    reminders: items.map(portableReminder), preferenceRules: rules.map(portableRule),
+    app: 'smart-reminder', version: needsV3 ? 3 : 2, exportedAt: new Date().toISOString(),
+    reminders, preferenceRules: rules.map(portableRule),
     timingPreferences: portablePreferences(timing),
   };
 }
@@ -147,10 +166,10 @@ export function parseBackup(text: string): Backup {
   }
   const raw = record(value);
   if (raw.app !== 'smart-reminder') throw new Error('请选择 Smart Reminder 的备份文件');
-  if (raw.version != null && raw.version !== 1 && raw.version !== 2) throw new Error('暂不支持此备份版本');
+  if (raw.version != null && raw.version !== 1 && raw.version !== 2 && raw.version !== 3) throw new Error('暂不支持此备份版本');
   check(Array.isArray(raw.reminders) && Array.isArray(raw.preferenceRules));
   return {
-    app: 'smart-reminder', version: 2, exportedAt: timestamp(raw.exportedAt),
+    app: 'smart-reminder', version: raw.version === 3 ? 3 : 2, exportedAt: timestamp(raw.exportedAt),
     reminders: raw.reminders.map(portableReminder), preferenceRules: raw.preferenceRules.map(portableRule),
     timingPreferences: raw.timingPreferences == null ? undefined : portablePreferences(raw.timingPreferences),
   };

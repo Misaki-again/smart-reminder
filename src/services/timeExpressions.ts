@@ -1,22 +1,13 @@
-const NUMBER = '零一二三四五六七八九';
+import { INTERVAL_HINT } from '@/services/recurrence';
+import { invalidInterval, invalidMonthlyDay, monthDate, numberValue, withoutWeekdays } from '@/services/recurrenceText';
+
 const RELATIVE = /(\d+(?:\.\d+)?|[一二两三四五六七八九十]{1,3}|半)\s*(?:个(半)?)?\s*(分钟|小时|天|周)(半)?(?:以|之)?后/;
 const CLOCK = /(?:^|[^\d])(凌晨|清晨|早上|上午|中午|下午|傍晚|晚上|今晚|明早|明晚|每早|每晚|今早|早|晚)?\s*(\d{1,2}|[零一二两三四五六七八九十]{1,3})\s*(?:[:：](\d{2})(?!\d)|[点时](?!点|间)(?:(\d{1,2})分?|(半|一刻|三刻)|([零一二两三四五六七八九十]{1,3})分)?)/;
 const CLOSING_CLOCK = new RegExp(CLOCK.source + '\\s*(?:关门|打烊|下班|结束营业)');
-export const MONTH_DATE = /(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[日号]/;
-const DAY = /今天|今日|今早|今晚|明天|明日|明早|明晚|后天|(?:周|星期)[一二三四五六日天]|每[天日周月晚早]|每个?工作日|\d{1,2}月\d{1,2}[日号]|月底/;
-
-function numberValue(raw: string) {
-  if (/^\d+(?:\.\d+)?$/.test(raw)) return Number(raw);
-  if (raw === '半') return 0.5;
-  if (raw === '两') return 2;
-  if (raw.length === 1 && raw !== '十') return NUMBER.indexOf(raw);
-  const tens = raw.match(/^([一二三四五六七八九]?)十([一二三四五六七八九]?)$/);
-  if (tens) return (tens[1] ? NUMBER.indexOf(tens[1]) : 1) * 10 + (tens[2] ? NUMBER.indexOf(tens[2]) : 0);
-  return -1;
-}
+const DAY = /今天|今日|今早|今晚|明天|明日|明早|明晚|后天|(?:周|星期|礼拜)[一二三四五六日天]|每[天日周月晚早年]|每个?工作日|月底/;
 
 export function hasDateOrInterval(text: string): boolean {
-  return DAY.test(text) || RELATIVE.test(text);
+  return DAY.test(text) || RELATIVE.test(text) || !!monthDate(text);
 }
 
 export function hasTimeCue(text: string): boolean {
@@ -41,7 +32,7 @@ export function relativeTime(text: string, now: Date): { date: Date; calendarDay
 
 export function clockParts(text: string, closing = false): { hour: number; minute: number } | null {
   // In “周五三点” the first numeral belongs to the weekday.
-  const message = text.replace(/(?:周|星期)[一二三四五六日天]/g, ' ');
+  const message = withoutWeekdays(text);
   const match = message.match(closing ? CLOSING_CLOCK : CLOCK);
   if (!match) return null;
   const [, period, rawHour, mm, minutes, fraction, cnMinutes] = match;
@@ -57,15 +48,19 @@ export function clockParts(text: string, closing = false): { hour: number; minut
 }
 
 export function invalidTimeHint(text: string, now: Date): string | undefined {
-  const monthly = text.match(/每个?月\s*(\d+)\s*[日号]/);
-  if (monthly && (Number(monthly[1]) < 1 || Number(monthly[1]) > 31)) return '每月日期应在 1 至 31 日之间';
-  const md = text.match(MONTH_DATE);
+  if (invalidInterval(text) !== undefined) return INTERVAL_HINT;
+  return invalidCalendarHint(text, now);
+}
+
+export function invalidCalendarHint(text: string, now: Date): string | undefined {
+  if (invalidMonthlyDay(text)) return '每月日期应在 1 至 31 日之间';
+  const md = monthDate(text);
   if (md) {
-    const month = Number(md[2]) - 1;
-    const day = Number(md[3]);
+    const { month, day } = md;
     const currentYear = now.getFullYear();
     const pastDay = new Date(currentYear, month, day) < new Date(currentYear, now.getMonth(), now.getDate());
-    const year = Number(md[1] ?? currentYear + Number(pastDay));
+    // A leap-year birthday recurs on February's last day in other years.
+    const year = md.year ?? (/每年/.test(text) ? 2000 : currentYear + Number(pastDay));
     const date = new Date(year, month, day);
     if (date.getMonth() !== month || date.getDate() !== day) return '日期不存在，请检查月份和日期';
   }

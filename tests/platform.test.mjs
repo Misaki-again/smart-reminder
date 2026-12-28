@@ -231,3 +231,22 @@ test('web test notifications handle browsers with unsupported constructors and d
   browser.Notification.permission = 'granted';
   assert.equal((await sendTestNotification()).ok, true);
 });
+
+test('legacy monthly dates recover from February and unreadable history never overwrites stored data', async () => {
+  const sample = { id: 'test', status: 'pending', title: '交表', rawText: '每月31号交表', timeLabel: '月底',
+    reason: '', recurrence: 'monthly', remindAt: new Date(2027, 1, 28, 12).toISOString() };
+  data.set('sr_reminders_v1', JSON.stringify([sample]));
+  assert.equal((await loadStoredReminders())[0].monthlyDay, 31);
+  assert.equal(data.get('sr_reminders_v1'), JSON.stringify([sample]));
+  data.set('sr_reminders_v1', JSON.stringify([{ ...sample, recurrence: 'none', recurrenceLabel: '旧标签' }]));
+  const [once] = await loadStoredReminders();
+  assert.equal(once.recurrence, undefined);
+  assert.equal(once.recurrenceLabel, undefined);
+  for (const update of [{ occurrenceHistory: [null] }, { weeklyDays: [0] }, { repeatEvery: -1 }, { monthlyDay: 32 }]) {
+    const raw = JSON.stringify([{ ...sample, ...update }]);
+    data.set('sr_reminders_v1', raw);
+    await assert.rejects(loadStoredReminders(), /格式/);
+    assert.equal(data.get('sr_reminders_v1'), raw);
+  }
+  data.clear();
+});

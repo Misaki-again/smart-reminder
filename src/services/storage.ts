@@ -3,6 +3,8 @@ import * as SecureStore from 'expo-secure-store';
 import { Platform } from 'react-native';
 
 import { AI_PROVIDER_PRESETS, DEFAULT_AI_CONFIG } from '@/constants/providers';
+import { HISTORY_LIMIT, validInterval, validMonthDay, validWeekdays } from '@/services/recurrence';
+import { getMonthlyDay } from '@/services/recurrenceText';
 import {
   DEFAULT_TIMING_PREFERENCES,
   INITIAL_PREFERENCE_RULES,
@@ -47,16 +49,37 @@ async function loadCollection<T>(
   return items;
 }
 
+function readableSchedule(item: ReminderItem) {
+  const history = item.occurrenceHistory;
+  return (item.weeklyDays === undefined || validWeekdays(item.weeklyDays)) &&
+    (item.monthlyDay == null || validMonthDay(item.monthlyDay)) &&
+    (item.repeatEvery === undefined || validInterval(item.repeatEvery)) &&
+    (item.recurrenceClock === undefined || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(item.recurrenceClock)) &&
+    (item.recurrenceLead === undefined || (Number.isInteger(item.recurrenceLead) &&
+      item.recurrenceLead > 0 && item.recurrenceLead <= 1440)) &&
+    (history === undefined || (Array.isArray(history) && history.length <= HISTORY_LIMIT &&
+      history.every(row => row && ['done', 'skipped'].includes(row.action) &&
+        Number.isFinite(Date.parse(row.at)) && Number.isFinite(Date.parse(row.due)))));
+}
+
 export async function loadStoredReminders(): Promise<ReminderItem[]> {
   const items = await loadCollection<ReminderItem>(KEYS.REMINDERS, () => [],
     (item) => typeof item.id === 'string' && typeof item.rawText === 'string' &&
       typeof item.title === 'string' && typeof item.reason === 'string' &&
-      typeof item.timeLabel === 'string' && ['pending', 'ignored', 'done'].includes(item.status));
+      typeof item.timeLabel === 'string' && ['pending', 'ignored', 'done'].includes(item.status) && readableSchedule(item));
   // Hide previously filtered codes from the UI and JSON export on upgrade.
-  return items.map((item) => item.status === 'ignored' && isLoginOtp(item.rawText)
-    ? { ...item, rawText: '[验证码已隐藏]', title: '一次性验证码', keyCode: undefined,
-        imageUri: undefined, senderTag: undefined, reason: '已在本机隐藏验证码' }
-    : item.imageUri?.startsWith('data:') ? { ...item, imageUri: undefined, fromImage: true } : item);
+  return items.map(item => {
+    if (item.status === 'ignored' && isLoginOtp(item.rawText)) {
+      return { ...item, rawText: '[验证码已隐藏]', title: '一次性验证码', keyCode: undefined,
+        imageUri: undefined, senderTag: undefined, reason: '已在本机隐藏验证码' };
+    }
+    if (item.recurrence === 'none') {
+      item.recurrence = undefined;
+      item.recurrenceLabel = undefined;
+    }
+    if (item.recurrence === 'monthly' && !item.monthlyDay) item.monthlyDay = getMonthlyDay(item.rawText);
+    return item.imageUri?.startsWith('data:') ? { ...item, imageUri: undefined, fromImage: true } : item;
+  });
 }
 
 export async function saveStoredReminders(items: ReminderItem[]): Promise<void> {
